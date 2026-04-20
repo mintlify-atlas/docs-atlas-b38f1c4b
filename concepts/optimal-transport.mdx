@@ -1,0 +1,159 @@
+---
+title: "Optimal transport couplings in flow matching"
+description: "OT-CFM uses minibatch optimal transport plans to couple source and target samples, producing straighter flow trajectories and faster training convergence."
+---
+
+The choice of how to pair source samples $x_0$ with target samples $x_1$ has a large effect on the quality of learned flows. The baseline `ConditionalFlowMatcher` pairs samples independently — drawn at random from $p_0$ and $p_1$ — which introduces unnecessary crossing trajectories and slows convergence. OT-CFM replaces this independent coupling with a minibatch optimal transport plan $\pi(x_0, x_1)$, aligning each source sample with a nearby target to produce straighter, more efficient flows.
+
+## Independent vs. OT coupling
+
+With independent coupling, source and target samples are paired at random: $q(x_0, x_1) = q(x_0)\,q(x_1)$. This means a sample at position $A$ might be paired with a target at position $Z$ on the opposite side of the space, generating a long, crossed trajectory that conflicts with other trajectories in the minibatch.
+
+OT coupling instead solves for the transport plan $\pi(x_0, x_1)$ that minimizes total squared Euclidean displacement across the batch. Pairs are short, non-crossing, and consistent — leading to straighter flows and fewer neural function evaluations at inference time.
+
+<Note>
+OT-CFM is used in Tong et al. 2023 and called "Multisample FM with Batch OT" in Pooladian et al. 2023. Both describe the same minibatch OT coupling idea independently.
+</Note>
+
+## How ExactOptimalTransportConditionalFlowMatcher works
+
+`ExactOptimalTransportConditionalFlowMatcher` inherits directly from `ConditionalFlowMatcher` and overrides only `sample_location_and_conditional_flow`. Before computing the probability path, it re-pairs the minibatch using an OT plan:
+
+```python
+class ExactOptimalTransportConditionalFlowMatcher(ConditionalFlowMatcher):
+    def __init__(self, sigma=0.0):
+        super().__init__(sigma)
+        self.ot_sampler = OTPlanSampler(method="exact")  # Earth Mover's Distance
+
+    def sample_location_and_conditional_flow(self, x0, x1, t=None, return_noise=False):
+        # Re-pair (x0, x1) according to the minibatch OT plan
+        x0, x1 = self.ot_sampler.sample_plan(x0, x1)
+        # Then proceed identically to ConditionalFlowMatcher
+        return super().sample_location_and_conditional_flow(x0, x1, t, return_noise)
+```
+
+The `sample_plan` call computes the pairwise squared-Euclidean cost matrix, solves for the OT plan $\pi$, and resamples $(x_0, x_1)$ pairs proportionally to $\pi$. Everything downstream — the probability path, the conditional vector field — is identical to plain CFM.
+
+## CFM vs. OT-CFM: code comparison
+
+<CodeGroup>
+
+```python plain CFM
+from torchcfm.conditional_flow_matching import ConditionalFlowMatcher
+
+FM = ConditionalFlowMatcher(sigma=0.0)
+
+for x0, x1 in dataloader:
+    optimizer.zero_grad()
+    # x0 and x1 are paired independently (random)
+    t, xt, ut = FM.sample_location_and_conditional_flow(x0, x1)
+    loss = torch.mean((model(torch.cat([xt, t[:, None]], dim=-1)) - ut) ** 2)
+    loss.backward()
+    optimizer.step()
+```
+
+```python OT-CFM
+from torchcfm.conditional_flow_matching import (
+    ExactOptimalTransportConditionalFlowMatcher,
+)
+
+FM = ExactOptimalTransportConditionalFlowMatcher(sigma=0.0)
+
+for x0, x1 in dataloader:
+    optimizer.zero_grad()
+    # x0 and x1 are re-paired via minibatch OT plan before interpolation
+    t, xt, ut = FM.sample_location_and_conditional_flow(x0, x1)
+    loss = torch.mean((model(torch.cat([xt, t[:, None]], dim=-1)) - ut) ** 2)
+    loss.backward()
+    optimizer.step()
+```
+
+</CodeGroup>
+
+The training loop is identical. Only the import changes.
+
+## OTPlanSampler methods
+
+`OTPlanSampler` wraps the [Python Optimal Transport (POT)](https://pythonot.github.io/) library and supports four solvers selectable via the `method` argument:
+
+| Method | POT solver | Regularization | Best for |
+|---|---|---|---|
+| `"exact"` | `pot.emd` (Earth Mover's Distance) | None | Small-to-medium batches; exact and fast in practice |
+| `"sinkhorn"` | `pot.sinkhorn` | Entropic (`reg`) | Large batches; differentiable; approximate |
+| `"unbalanced"` | `pot.unbalanced.sinkhorn_knopp_unbalanced` | Entropic + mass penalty (`reg`, `reg_m`) | Distributions with different total mass |
+| `"partial"` | `pot.partial.entropic_partial_wasserstein` | Entropic (`reg`) | Transporting only a fraction of the mass |
+
+```python
+from torchcfm.optimal_transport import OTPlanSampler
+
+# Exact OT (default in ExactOptimalTransportConditionalFlowMatcher)
+sampler = OTPlanSampler(method="exact")
+
+# Sinkhorn with regularization for large batches
+sampler = OTPlanSampler(method="sinkhorn", reg=0.05)
+
+# Unbalanced OT for mismatched mass distributions
+sampler = OTPlanSampler(method="unbalanced", reg=0.05, reg_m=1.0)
+
+# Partial OT to transport a subset of mass
+sampler = OTPlanSampler(method="partial", reg=0.05)
+
+# Compute and sample from the OT plan
+x0_paired, x1_paired = sampler.sample_plan(x0, x1)
+```
+
+<Tip>
+The `"exact"` solver uses the Earth Mover's Distance (linear programming) and is the default inside `ExactOptimalTransportConditionalFlowMatcher`. In practice, it runs quickly on GPU-resident minibatches up to a few thousand samples. For very large batches, switch to `"sinkhorn"`.
+</Tip>
+
+### When to use each method
+
+<AccordionGroup>
+  <Accordion title="exact — recommended starting point">
+    Solves the full linear program via `pot.emd`. No hyperparameters to tune. Gives the true Wasserstein-2 optimal coupling for the minibatch. Works well for batch sizes up to ~2048.
+
+    Use this unless your batches are very large or you need differentiability through the OT plan.
+  </Accordion>
+  <Accordion title="sinkhorn — large batches or differentiable pipelines">
+    Adds entropic regularization controlled by `reg`. Smaller `reg` is closer to exact OT but slower to converge; larger `reg` is faster but smooths the plan. Required if you need gradients through the OT computation.
+
+    A good starting value is `reg=0.05`. Use `normalize_cost=True` if cost values are large.
+  </Accordion>
+  <Accordion title="unbalanced — mismatched distributions">
+    Adds a penalty on marginal constraint violations via `reg_m`. Useful when source and target distributions have different effective support sizes or when outlier pairs should be down-weighted.
+  </Accordion>
+  <Accordion title="partial — transport a fraction of mass">
+    Transports only part of the source mass to the target. Useful for domain adaptation settings where not all source samples have a corresponding target.
+  </Accordion>
+</AccordionGroup>
+
+## Evaluating transport quality with wasserstein()
+
+The `wasserstein` utility computes the Wasserstein-1 or Wasserstein-2 distance between two sample sets — useful for evaluating how well a trained model transports from source to target:
+
+```python
+from torchcfm.optimal_transport import wasserstein
+
+# Wasserstein-2 distance (default), exact solver
+w2 = wasserstein(generated_samples, real_samples, method="exact", power=2)
+
+# Wasserstein-1 distance with Sinkhorn approximation
+w1 = wasserstein(generated_samples, real_samples, method="sinkhorn", reg=0.05, power=1)
+
+print(f"W2 distance: {w2:.4f}")
+```
+
+`wasserstein` computes the squared-Euclidean cost matrix, solves the OT problem with the chosen solver, and returns the scalar distance. For `power=2` it returns the square root so the result is the true $W_2$.
+
+## Labeled sample pairing
+
+When class labels are available, `OTPlanSampler.sample_plan_with_labels` pairs samples and propagates their labels through the same OT plan:
+
+```python
+# Pair source and target with label propagation
+x0_paired, x1_paired, y0_paired, y1_paired = sampler.sample_plan_with_labels(
+    x0, x1, y0=source_labels, y1=target_labels
+)
+```
+
+`ExactOptimalTransportConditionalFlowMatcher` exposes this as `guided_sample_location_and_conditional_flow` for class-conditional training.

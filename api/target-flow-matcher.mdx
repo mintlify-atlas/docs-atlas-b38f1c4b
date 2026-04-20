@@ -1,0 +1,121 @@
+---
+title: "TargetConditionalFlowMatcher"
+description: "Target-CFM (Lipman et al. 2023): learns flows from a standard Gaussian to data using per-sample conditional probability paths with shrinking standard deviation."
+---
+
+`TargetConditionalFlowMatcher` implements the flow matching formulation from Lipman et al. (2023, *Flow Matching for Generative Modelling*, ICLR). It defines a conditional probability path that connects a standard Gaussian source to each individual target sample `x1`, using the mean `mu_t = t * x1` and a linearly shrinking standard deviation `sigma_t = 1 - (1 - sigma) * t`. The source sample `x0` is used only to draw the initial noise and is otherwise ignored in the path definition.
+
+<Warning>
+  Despite the name "target OT", this method does **not** result in marginal optimal transport between the source distribution and the data distribution. It defines per-sample conditional paths and does not solve a transport problem across the minibatch. For true OT coupling, use [`ExactOptimalTransportConditionalFlowMatcher`](/api/exact-ot-flow-matcher).
+</Warning>
+
+## Constructor
+
+```python
+from torchcfm.conditional_flow_matching import TargetConditionalFlowMatcher
+
+fm = TargetConditionalFlowMatcher(sigma=0.0)
+```
+
+<ParamField path="sigma" type="Union[float, int]" default="0.0">
+  Minimum standard deviation at `t = 1`. Controls how tightly the probability path concentrates around the target `x1`. With `sigma=0.0` the path collapses exactly onto `x1` at `t=1`.
+</ParamField>
+
+## Methods
+
+This class inherits all methods from [`ConditionalFlowMatcher`](/api/conditional-flow-matcher) and overrides the three below.
+
+### `compute_mu_t`
+
+Computes the mean of the probability path as `t * x1`, ignoring `x0` (Eq. 20 in Lipman et al.).
+
+```python
+mu_t = fm.compute_mu_t(x0, x1, t)
+```
+
+<ParamField path="x0" type="Tensor">
+  Source minibatch. Shape: `(bs, *dim)`. Not used; accepted for API compatibility.
+</ParamField>
+
+<ParamField path="x1" type="Tensor">
+  Target minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="t" type="FloatTensor">
+  Time values. Shape: `(bs,)`.
+</ParamField>
+
+**Returns** `Tensor` — mean `mu_t = t * x1`, shape `(bs, *dim)`.
+
+---
+
+### `compute_sigma_t`
+
+Computes the linearly decaying standard deviation `1 - (1 - sigma) * t` (Eq. 20 in Lipman et al.).
+
+```python
+sigma_t = fm.compute_sigma_t(t)
+```
+
+<ParamField path="t" type="FloatTensor">
+  Time values. Shape: `(bs,)`.
+</ParamField>
+
+**Returns** `Tensor` — standard deviation `1 - (1 - sigma) * t` at each time step. At `t=0` this equals `1`; at `t=1` it equals `sigma`.
+
+---
+
+### `compute_conditional_flow`
+
+Computes the conditional vector field `ut(x1|x0) = (x1 - (1 - sigma) * xt) / (1 - (1 - sigma) * t)` (Eq. 21 in Lipman et al.).
+
+```python
+ut = fm.compute_conditional_flow(x0, x1, t, xt)
+```
+
+<ParamField path="x0" type="Tensor">
+  Source minibatch. Shape: `(bs, *dim)`. Not used; accepted for API compatibility.
+</ParamField>
+
+<ParamField path="x1" type="Tensor">
+  Target minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="t" type="FloatTensor">
+  Time values. Shape: `(bs,)`.
+</ParamField>
+
+<ParamField path="xt" type="Tensor">
+  Samples drawn from the probability path. Shape: `(bs, *dim)`.
+</ParamField>
+
+**Returns** `Tensor` — conditional vector field `(x1 - (1 - sigma) * xt) / (1 - (1 - sigma) * t)`, shape `(bs, *dim)`.
+
+---
+
+## Example
+
+```python
+import torch
+from torchcfm.conditional_flow_matching import TargetConditionalFlowMatcher
+
+# sigma=0.0 collapses paths onto targets at t=1 (Lipman et al. default)
+fm = TargetConditionalFlowMatcher(sigma=0.0)
+
+model = MyVectorFieldNetwork()
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-4)
+
+for x1, in dataloader:
+    optimizer.zero_grad()
+
+    # x0 is sampled from N(0, I) — the standard Gaussian source
+    x0 = torch.randn_like(x1)
+
+    t, xt, ut = fm.sample_location_and_conditional_flow(x0, x1)
+
+    vt = model(t, xt)
+    loss = torch.mean((vt - ut) ** 2)
+
+    loss.backward()
+    optimizer.step()
+```

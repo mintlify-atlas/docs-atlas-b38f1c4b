@@ -1,0 +1,147 @@
+---
+title: "ExactOptimalTransportConditionalFlowMatcher"
+description: "OT-CFM: couples source and target samples using exact optimal transport plans for straighter flow trajectories and faster convergence than independent coupling."
+---
+
+`ExactOptimalTransportConditionalFlowMatcher` implements the OT-CFM method from Tong et al. It extends `ConditionalFlowMatcher` by replacing the independent coupling between `x0` and `x1` with an exact optimal transport (OT) plan. Pairing samples according to the OT plan yields straighter flow trajectories, which reduces the number of function evaluations needed at inference time and typically improves sample quality compared to independent coupling.
+
+## Constructor
+
+```python
+from torchcfm.conditional_flow_matching import ExactOptimalTransportConditionalFlowMatcher
+
+fm = ExactOptimalTransportConditionalFlowMatcher(sigma=0.0)
+```
+
+<ParamField path="sigma" type="Union[float, int]" default="0.0">
+  Standard deviation of the Gaussian probability path, inherited from `ConditionalFlowMatcher`. Controls the noise level added when sampling `xt`. An internal `OTPlanSampler(method="exact")` is created automatically.
+</ParamField>
+
+## Methods
+
+This class inherits all methods from [`ConditionalFlowMatcher`](/api/conditional-flow-matcher) and overrides the two below.
+
+### `sample_location_and_conditional_flow`
+
+Samples an exact OT coupling `(x0, x1)` from the minibatch, then draws `xt` and computes `ut` using the base class logic (Eq. 15 in Tong et al., with OT plan from Eq. 17).
+
+```python
+t, xt, ut = fm.sample_location_and_conditional_flow(x0, x1)
+```
+
+<ParamField path="x0" type="Tensor">
+  Source minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="x1" type="Tensor">
+  Target minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="t" type="FloatTensor" default="None">
+  Time values. Shape: `(bs,)`. If `None`, sampled uniformly from `[0, 1]`.
+</ParamField>
+
+<ParamField path="return_noise" type="boolean" default="false">
+  When `True`, also returns the noise sample `epsilon` used to construct `xt`.
+</ParamField>
+
+**Returns:**
+- `t` — `FloatTensor`, shape `(bs,)`
+- `xt` — `Tensor`, shape `(bs, *dim)`, samples from the OT-coupled probability path
+- `ut` — `Tensor`, shape `(bs, *dim)`, conditional vector field targets
+- `eps` *(optional)* — `Tensor`, shape `(bs, *dim)`, noise such that `xt = mu_t + sigma_t * eps`
+
+---
+
+### `guided_sample_location_and_conditional_flow`
+
+Variant of `sample_location_and_conditional_flow` for labeled datasets. The OT plan is solved jointly over `(x0, x1)` while preserving the correspondence between samples and their labels `(y0, y1)`.
+
+```python
+t, xt, ut, y0, y1 = fm.guided_sample_location_and_conditional_flow(
+    x0, x1, y0=y0, y1=y1
+)
+```
+
+<ParamField path="x0" type="Tensor">
+  Source minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="x1" type="Tensor">
+  Target minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="y0" type="Tensor" default="None">
+  Source label minibatch. Shape: `(bs,)`.
+</ParamField>
+
+<ParamField path="y1" type="Tensor" default="None">
+  Target label minibatch. Shape: `(bs,)`.
+</ParamField>
+
+<ParamField path="t" type="FloatTensor" default="None">
+  Time values. Shape: `(bs,)`. If `None`, sampled uniformly from `[0, 1]`.
+</ParamField>
+
+<ParamField path="return_noise" type="boolean" default="false">
+  When `True`, also returns the noise sample `epsilon`.
+</ParamField>
+
+**Returns:**
+- `t` — `FloatTensor`, shape `(bs,)`
+- `xt` — `Tensor`, shape `(bs, *dim)`
+- `ut` — `Tensor`, shape `(bs, *dim)`
+- `y0` — `Tensor`, shape `(bs,)`, reordered source labels matching the OT plan
+- `y1` — `Tensor`, shape `(bs,)`, reordered target labels matching the OT plan
+- `eps` *(optional)* — `Tensor`, shape `(bs, *dim)`
+
+---
+
+## Example
+
+The following compares training with independent coupling (`ConditionalFlowMatcher`) versus OT coupling (`ExactOptimalTransportConditionalFlowMatcher`):
+
+```python
+import torch
+from torchcfm.conditional_flow_matching import (
+    ConditionalFlowMatcher,
+    ExactOptimalTransportConditionalFlowMatcher,
+)
+
+model = MyVectorFieldNetwork()
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-4)
+
+# Swap between these two to compare:
+# fm = ConditionalFlowMatcher(sigma=0.0)        # independent coupling
+fm = ExactOptimalTransportConditionalFlowMatcher(sigma=0.0)  # OT coupling
+
+for x0, x1 in dataloader:
+    optimizer.zero_grad()
+
+    # OT plan is solved inside this call for OT-CFM
+    t, xt, ut = fm.sample_location_and_conditional_flow(x0, x1)
+
+    vt = model(t, xt)
+    loss = torch.mean((vt - ut) ** 2)
+
+    loss.backward()
+    optimizer.step()
+```
+
+For conditional generation with class labels:
+
+```python
+for (x0, y0), (x1, y1) in zip(source_loader, target_loader):
+    optimizer.zero_grad()
+
+    t, xt, ut, y0_reordered, y1_reordered = (
+        fm.guided_sample_location_and_conditional_flow(x0, x1, y0=y0, y1=y1)
+    )
+
+    # Pass labels to a class-conditional model
+    vt = model(t, xt, y1_reordered)
+    loss = torch.mean((vt - ut) ** 2)
+
+    loss.backward()
+    optimizer.step()
+```

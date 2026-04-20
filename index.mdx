@@ -1,97 +1,85 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "TorchCFM: Conditional Flow Matching for PyTorch"
+description: "TorchCFM is a PyTorch library for simulation-free CNF training via flow matching and optimal transport. Install from PyPI and train generative models faster."
 ---
 
-## Setting up
+TorchCFM is a fast, flexible library for training **Continuous Normalizing Flows (CNFs)** using Conditional Flow Matching — a simulation-free training objective that closes the performance gap between CNFs and diffusion models. Install it from PyPI and start training generative models on 2D toy datasets, images, single-cell trajectories, and tabular data.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/installation">
+    Install TorchCFM via pip and set up your environment in minutes
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Quickstart" icon="bolt" href="/quickstart">
+    Train your first flow matching model from 8 Gaussians to two moons
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Core Concepts" icon="book-open" href="/concepts/flow-matching">
+    Understand flow matching, optimal transport, and Schrödinger bridges
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="API Reference" icon="code" href="/api/conditional-flow-matcher">
+    Full reference for all flow matcher classes and utilities
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Why TorchCFM?
 
-Everything you need to create world-class documentation.
+Conditional Flow Matching provides a **simulation-free** training objective — unlike earlier continuous normalizing flows that require expensive ODE simulations during training. TorchCFM implements five flow matching variants in a unified API, so you can switch between methods with a single line of code.
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
+<CardGroup cols={3}>
+  <Card title="Simulation-Free" icon="gauge-high">
+    No ODE simulation required during training — dramatically faster than classical CNFs
   </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
+  <Card title="Multiple Variants" icon="sliders">
+    CFM, OT-CFM, SB-CFM, Target-CFM, and VP-CFM — all in one package
   </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
+  <Card title="Optimal Transport" icon="route">
+    Built-in exact, Sinkhorn, unbalanced, and partial OT plan samplers via POT
   </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+</CardGroup>
 
-## Need inspiration?
+## Get started
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+<Steps>
+  <Step title="Install TorchCFM">
+    ```bash
+    pip install torchcfm
+    ```
+  </Step>
+  <Step title="Choose a flow matcher">
+    Import the flow matcher that fits your task — start with `ConditionalFlowMatcher` for independent couplings, or `ExactOptimalTransportConditionalFlowMatcher` for straighter flows.
+    ```python
+    from torchcfm.conditional_flow_matching import ConditionalFlowMatcher
+    FM = ConditionalFlowMatcher(sigma=0.0)
+    ```
+  </Step>
+  <Step title="Train your model">
+    Sample a time `t`, interpolated point `xt`, and target vector field `ut`, then regress your neural network against `ut`.
+    ```python
+    t, xt, ut = FM.sample_location_and_conditional_flow(x0, x1)
+    loss = torch.mean((model(torch.cat([xt, t[:, None]], dim=-1)) - ut) ** 2)
+    ```
+  </Step>
+  <Step title="Generate samples">
+    Use `torchdyn` or `torchdiffeq` to integrate the learned vector field from noise to data.
+    ```python
+    from torchdyn.core import NeuralODE
+    node = NeuralODE(torch_wrapper(model), solver="dopri5")
+    traj = node.trajectory(x0, t_span=torch.linspace(0, 1, 100))
+    ```
+  </Step>
+</Steps>
+
+## Implemented methods
+
+TorchCFM reproduces and extends results from several published papers:
+
+| Method | Class | Paper |
+|--------|-------|-------|
+| CFM (independent) | `ConditionalFlowMatcher` | Tong et al. 2023 |
+| OT-CFM | `ExactOptimalTransportConditionalFlowMatcher` | Tong et al. 2023 |
+| Target-CFM | `TargetConditionalFlowMatcher` | Lipman et al. 2023 |
+| SB-CFM / [SF]²M | `SchrodingerBridgeConditionalFlowMatcher` | Tong et al. 2023b |
+| VP-CFM | `VariancePreservingConditionalFlowMatcher` | Albergo et al. 2023 |
+
+<Note>
+TorchCFM is available on PyPI as `torchcfm`. It requires PyTorch ≥ 1.11.0 and Python 3.8+.
+</Note>

@@ -1,0 +1,211 @@
+---
+title: "ConditionalFlowMatcher"
+description: "Base class for simulation-free conditional flow matching. Implements independent couplings with Gaussian probability paths and conditional vector fields."
+---
+
+`ConditionalFlowMatcher` is the base class for all conditional flow matching methods in TorchCFM. It implements independent couplings between source and target samples using a Gaussian probability path `N(t * x1 + (1 - t) * x0, sigma)` and the conditional vector field `ut(x1|x0) = x1 - x0`. All other flow matcher classes inherit from this class and override specific methods to implement different coupling strategies or path geometries.
+
+## Constructor
+
+```python
+from torchcfm.conditional_flow_matching import ConditionalFlowMatcher
+
+fm = ConditionalFlowMatcher(sigma=0.0)
+```
+
+<ParamField path="sigma" type="Union[float, int]" default="0.0">
+  Standard deviation of the Gaussian probability path. Controls how much noise is added when sampling intermediate points `xt`. Set to `0.0` for deterministic straight-line interpolation between `x0` and `x1`.
+</ParamField>
+
+## Methods
+
+### `compute_mu_t`
+
+Computes the mean of the Gaussian probability path `N(t * x1 + (1 - t) * x0, sigma)` at time `t` (Eq. 14 in Tong et al.).
+
+```python
+mu_t = fm.compute_mu_t(x0, x1, t)
+```
+
+<ParamField path="x0" type="Tensor">
+  Source minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="x1" type="Tensor">
+  Target minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="t" type="FloatTensor">
+  Time values. Shape: `(bs,)`.
+</ParamField>
+
+**Returns** `Tensor` — mean `mu_t = t * x1 + (1 - t) * x0`, shape `(bs, *dim)`.
+
+---
+
+### `compute_sigma_t`
+
+Returns the constant standard deviation of the probability path (independent of `t`).
+
+```python
+sigma_t = fm.compute_sigma_t(t)
+```
+
+<ParamField path="t" type="FloatTensor">
+  Time values. Shape: `(bs,)`. This argument is accepted for API consistency but is not used.
+</ParamField>
+
+**Returns** `float | int` — the value of `self.sigma`.
+
+---
+
+### `sample_xt`
+
+Draws a sample from the probability path `N(t * x1 + (1 - t) * x0, sigma)` at time `t` (Eq. 14 in Tong et al.).
+
+```python
+xt = fm.sample_xt(x0, x1, t, epsilon)
+```
+
+<ParamField path="x0" type="Tensor">
+  Source minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="x1" type="Tensor">
+  Target minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="t" type="FloatTensor">
+  Time values. Shape: `(bs,)`.
+</ParamField>
+
+<ParamField path="epsilon" type="Tensor">
+  Noise sample drawn from `N(0, 1)`. Shape: `(bs, *dim)`.
+</ParamField>
+
+**Returns** `Tensor` — interpolated sample `xt = mu_t + sigma_t * epsilon`, shape `(bs, *dim)`.
+
+---
+
+### `compute_conditional_flow`
+
+Computes the conditional vector field `ut(x1|x0) = x1 - x0` (Eq. 15 in Tong et al.).
+
+```python
+ut = fm.compute_conditional_flow(x0, x1, t, xt)
+```
+
+<ParamField path="x0" type="Tensor">
+  Source minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="x1" type="Tensor">
+  Target minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="t" type="FloatTensor">
+  Time values. Shape: `(bs,)`. Not used in this base implementation.
+</ParamField>
+
+<ParamField path="xt" type="Tensor">
+  Samples drawn from the probability path. Shape: `(bs, *dim)`. Not used in this base implementation.
+</ParamField>
+
+**Returns** `Tensor` — conditional vector field `x1 - x0`, shape `(bs, *dim)`.
+
+---
+
+### `sample_noise_like`
+
+Samples standard Gaussian noise with the same shape as the input tensor.
+
+```python
+eps = fm.sample_noise_like(x)
+```
+
+<ParamField path="x" type="Tensor">
+  Reference tensor. Shape: `(bs, *dim)`.
+</ParamField>
+
+**Returns** `Tensor` — noise sample from `N(0, 1)`, shape `(bs, *dim)`.
+
+---
+
+### `sample_location_and_conditional_flow`
+
+The main training method. Samples a time `t`, draws `xt` from the probability path, and computes the conditional vector field target `ut`. Combines `sample_xt` and `compute_conditional_flow` into a single call.
+
+```python
+t, xt, ut = fm.sample_location_and_conditional_flow(x0, x1)
+# or with noise returned:
+t, xt, ut, eps = fm.sample_location_and_conditional_flow(x0, x1, return_noise=True)
+```
+
+<ParamField path="x0" type="Tensor">
+  Source minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="x1" type="Tensor">
+  Target minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="t" type="FloatTensor" default="None">
+  Time values. Shape: `(bs,)`. If `None`, sampled uniformly from `[0, 1]`.
+</ParamField>
+
+<ParamField path="return_noise" type="boolean" default="false">
+  When `True`, also returns the noise sample `epsilon` used to construct `xt`.
+</ParamField>
+
+**Returns:**
+- `t` — `FloatTensor`, shape `(bs,)`
+- `xt` — `Tensor`, shape `(bs, *dim)`, samples from the probability path
+- `ut` — `Tensor`, shape `(bs, *dim)`, conditional vector field targets
+- `eps` *(optional)* — `Tensor`, shape `(bs, *dim)`, noise such that `xt = mu_t + sigma_t * eps`
+
+---
+
+### `compute_lambda`
+
+Computes the score-weighting function `lambda(t) = 2 * sigma_t / sigma^2` (Eq. 23 in Tong et al.), used when training with score matching objectives.
+
+```python
+lam = fm.compute_lambda(t)
+```
+
+<ParamField path="t" type="FloatTensor">
+  Time values. Shape: `(bs,)`.
+</ParamField>
+
+**Returns** `Tensor` — score weighting values at each time step.
+
+---
+
+## Example
+
+The following shows a complete training loop using `ConditionalFlowMatcher` with a simple vector field network:
+
+```python
+import torch
+from torchcfm.conditional_flow_matching import ConditionalFlowMatcher
+
+# Initialize the flow matcher
+fm = ConditionalFlowMatcher(sigma=0.1)
+
+# Assume a simple MLP that predicts the vector field
+model = MyVectorFieldNetwork()
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-4)
+
+for x0, x1 in dataloader:
+    optimizer.zero_grad()
+
+    # Sample time, interpolated point, and vector field target
+    t, xt, ut = fm.sample_location_and_conditional_flow(x0, x1)
+
+    # Predict vector field and compute loss
+    vt = model(t, xt)
+    loss = torch.mean((vt - ut) ** 2)
+
+    loss.backward()
+    optimizer.step()
+```

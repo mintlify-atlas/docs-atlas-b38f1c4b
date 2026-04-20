@@ -1,0 +1,94 @@
+{
+  "projectType": "ai-ml",
+  "projectName": "TorchCFM",
+  "projectDescription": "A PyTorch library for simulation-free training of continuous normalizing flows using Conditional Flow Matching, with support for optimal transport couplings and Schrödinger bridge methods.",
+  "theme": "luma",
+  "primaryColor": "#912d37",
+  "lightColor": "#776f67",
+  "darkColor": "#d3cfcc",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "installation",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/flow-matching",
+              "concepts/optimal-transport",
+              "concepts/schrodinger-bridges"
+            ]
+          },
+          {
+            "group": "Examples",
+            "pages": [
+              "examples/2d-tutorials",
+              "examples/image-generation",
+              "examples/single-cell",
+              "examples/tabular-data"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Flow Matchers",
+            "pages": [
+              "api/conditional-flow-matcher",
+              "api/exact-ot-flow-matcher",
+              "api/target-flow-matcher",
+              "api/schrodinger-bridge-flow-matcher",
+              "api/variance-preserving-flow-matcher"
+            ]
+          },
+          {
+            "group": "Optimal Transport",
+            "pages": [
+              "api/ot-plan-sampler",
+              "api/wasserstein"
+            ]
+          },
+          {
+            "group": "Models & Utilities",
+            "pages": [
+              "api/models",
+              "api/utils"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Simulation-free training of continuous normalizing flows",
+    "Multiple flow matching variants: CFM, OT-CFM, SB-CFM, VP-CFM",
+    "Exact and entropic optimal transport plan sampling via POT",
+    "Schrödinger bridge approximation via score and flow matching ([SF]²M)",
+    "Support for image generation (MNIST, CIFAR-10), single-cell dynamics, and tabular data",
+    "PyPI-installable package with clean PyTorch API"
+  ],
+  "publicApiSurface": [
+    "ConditionalFlowMatcher",
+    "ExactOptimalTransportConditionalFlowMatcher",
+    "TargetConditionalFlowMatcher",
+    "SchrodingerBridgeConditionalFlowMatcher",
+    "VariancePreservingConditionalFlowMatcher",
+    "OTPlanSampler",
+    "wasserstein",
+    "pad_t_like_x",
+    "torch_wrapper",
+    "plot_trajectories",
+    "sample_8gaussians",
+    "sample_moons"
+  ]
+}

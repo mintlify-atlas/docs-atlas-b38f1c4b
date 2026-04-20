@@ -1,0 +1,181 @@
+---
+title: "SchrodingerBridgeConditionalFlowMatcher"
+description: "SB-CFM: samples from entropically-regularized OT plans to approximate Schrödinger bridges, enabling stochastic flow matching with controllable diffusion."
+---
+
+`SchrodingerBridgeConditionalFlowMatcher` implements the SB-CFM method from Tong et al. It extends `ConditionalFlowMatcher` by coupling source and target samples via an entropically-regularized optimal transport plan (a discrete approximation to the Schrödinger bridge) and using a time-dependent standard deviation `sigma * sqrt(t * (1 - t))`. This results in stochastic trajectories that interpolate between `x0` and `x1` while incorporating controllable diffusion. As `sigma → 0`, the method converges to OT-CFM.
+
+<Warning>
+  `sigma` must be strictly positive. Passing `sigma <= 0` raises a `ValueError`. Very small values (below `1e-3`) trigger a warning because the entropic regularization `reg = 2 * sigma^2` becomes negligible, causing numerical instability in the OT solver.
+</Warning>
+
+## Constructor
+
+```python
+from torchcfm.conditional_flow_matching import SchrodingerBridgeConditionalFlowMatcher
+
+fm = SchrodingerBridgeConditionalFlowMatcher(sigma=1.0, ot_method="exact")
+```
+
+<ParamField path="sigma" type="Union[float, int]" default="1.0">
+  Controls the amount of stochasticity along the bridge. Must be strictly greater than `0`. Sets the entropic regularization strength as `reg = 2 * sigma^2`. Larger values produce more diffuse trajectories.
+</ParamField>
+
+<ParamField path="ot_method" type="string" default="exact">
+  OT solver used to draw entropically-regularized couplings. `"exact"` (default) uses the exact Sinkhorn solver and is faster and more accurate for typical batch sizes. `"sinkhorn"` is theoretically correct in the infinite-batch limit. Passed directly to `OTPlanSampler(method=ot_method, reg=2*sigma**2)`.
+</ParamField>
+
+## Methods
+
+This class inherits all methods from [`ConditionalFlowMatcher`](/api/conditional-flow-matcher) and overrides the four below.
+
+### `compute_sigma_t`
+
+Computes the time-varying standard deviation `sigma * sqrt(t * (1 - t))` (Eq. 20 in Tong et al.).
+
+```python
+sigma_t = fm.compute_sigma_t(t)
+```
+
+<ParamField path="t" type="FloatTensor">
+  Time values. Shape: `(bs,)`.
+</ParamField>
+
+**Returns** `Tensor` — standard deviation `sigma * sqrt(t * (1 - t))` at each time step. This is `0` at both `t=0` and `t=1` and peaks at `t=0.5`.
+
+---
+
+### `compute_conditional_flow`
+
+Computes the stochastic conditional vector field (Eq. 21 in Tong et al.):
+
+```
+ut(x1|x0) = (1 - 2t) / (2t(1-t)) * (xt - mu_t) + x1 - x0
+```
+
+where `mu_t = t * x1 + (1 - t) * x0`.
+
+```python
+ut = fm.compute_conditional_flow(x0, x1, t, xt)
+```
+
+<ParamField path="x0" type="Tensor">
+  Source minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="x1" type="Tensor">
+  Target minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="t" type="FloatTensor">
+  Time values. Shape: `(bs,)`.
+</ParamField>
+
+<ParamField path="xt" type="Tensor">
+  Samples drawn from the probability path. Shape: `(bs, *dim)`.
+</ParamField>
+
+**Returns** `Tensor` — conditional vector field, shape `(bs, *dim)`. A small epsilon (`1e-8`) is added to the denominator `2t(1-t)` to prevent division by zero near the endpoints.
+
+---
+
+### `sample_location_and_conditional_flow`
+
+Samples an entropically-regularized OT coupling `(x0, x1)` from the minibatch, then draws `xt` from the stochastic bridge and computes `ut`.
+
+```python
+t, xt, ut = fm.sample_location_and_conditional_flow(x0, x1)
+```
+
+<ParamField path="x0" type="Tensor">
+  Source minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="x1" type="Tensor">
+  Target minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="t" type="FloatTensor" default="None">
+  Time values. Shape: `(bs,)`. If `None`, sampled uniformly from `[0, 1]`.
+</ParamField>
+
+<ParamField path="return_noise" type="boolean" default="false">
+  When `True`, also returns the noise sample `epsilon` used to construct `xt`.
+</ParamField>
+
+**Returns:**
+- `t` — `FloatTensor`, shape `(bs,)`
+- `xt` — `Tensor`, shape `(bs, *dim)`, samples from the entropic bridge
+- `ut` — `Tensor`, shape `(bs, *dim)`, conditional vector field targets
+- `eps` *(optional)* — `Tensor`, shape `(bs, *dim)`, noise such that `xt = mu_t + sigma_t * eps`
+
+---
+
+### `guided_sample_location_and_conditional_flow`
+
+Variant for labeled datasets. Solves the entropic OT plan jointly over `(x0, x1)` while tracking label correspondences.
+
+```python
+t, xt, ut, y0, y1 = fm.guided_sample_location_and_conditional_flow(
+    x0, x1, y0=y0, y1=y1
+)
+```
+
+<ParamField path="x0" type="Tensor">
+  Source minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="x1" type="Tensor">
+  Target minibatch. Shape: `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="y0" type="Tensor" default="None">
+  Source label minibatch. Shape: `(bs,)`.
+</ParamField>
+
+<ParamField path="y1" type="Tensor" default="None">
+  Target label minibatch. Shape: `(bs,)`.
+</ParamField>
+
+<ParamField path="t" type="FloatTensor" default="None">
+  Time values. Shape: `(bs,)`. If `None`, sampled uniformly from `[0, 1]`.
+</ParamField>
+
+<ParamField path="return_noise" type="boolean" default="false">
+  When `True`, also returns the noise sample `epsilon`.
+</ParamField>
+
+**Returns:**
+- `t` — `FloatTensor`, shape `(bs,)`
+- `xt` — `Tensor`, shape `(bs, *dim)`
+- `ut` — `Tensor`, shape `(bs, *dim)`
+- `y0` — `Tensor`, shape `(bs,)`, reordered source labels
+- `y1` — `Tensor`, shape `(bs,)`, reordered target labels
+- `eps` *(optional)* — `Tensor`, shape `(bs, *dim)`
+
+---
+
+## Example
+
+```python
+import torch
+from torchcfm.conditional_flow_matching import SchrodingerBridgeConditionalFlowMatcher
+
+# sigma=1.0 produces moderate stochasticity; reduce toward 0 for near-OT behavior
+fm = SchrodingerBridgeConditionalFlowMatcher(sigma=1.0, ot_method="exact")
+
+model = MyVectorFieldNetwork()
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-4)
+
+for x0, x1 in dataloader:
+    optimizer.zero_grad()
+
+    # Entropic OT plan is solved and xt is drawn from the stochastic bridge
+    t, xt, ut = fm.sample_location_and_conditional_flow(x0, x1)
+
+    vt = model(t, xt)
+    loss = torch.mean((vt - ut) ** 2)
+
+    loss.backward()
+    optimizer.step()
+```

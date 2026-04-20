@@ -1,80 +1,168 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: "Quickstart: train a flow matching model"
+description: "Train a flow from 8 Gaussians to two moons using ConditionalFlowMatcher in under 50 lines of code, then generate samples with torchdyn NeuralODE."
 ---
 
-## Get started in three steps
+This guide walks you through training a simple MLP to learn a flow from a mixture of 8 Gaussians to a two-moons distribution. The full training loop uses `ConditionalFlowMatcher` to generate regression targets, and `NeuralODE` from `torchdyn` to integrate the learned vector field at inference time. The same pattern scales to image generation, single-cell dynamics, and tabular data — only the model and data change.
 
-Get your documentation site running locally and make your first customization.
+<Steps>
+  <Step title="Install TorchCFM">
+    ```bash
+    pip install torchcfm
+    ```
 
-### Step 1: Set up your local environment
+    This installs the `torchcfm` package along with `torchdyn`, `torchdiffeq`, and `pot` — everything needed for this example.
+  </Step>
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+  <Step title="Create the model">
+    Define a small MLP that takes a concatenated `[x, t]` input and outputs a vector field. The `torch_wrapper` utility from `torchcfm.utils` adapts this model to the `(t, x)` signature expected by `torchdyn`.
 
-### Step 2: Deploy your changes
+    ```python
+    import torch
+    import torch.nn as nn
+    from torchcfm.utils import torch_wrapper
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+    # Simple 3-layer MLP: input is [x (2D), t (1D)] = 3 features
+    model = nn.Sequential(
+        nn.Linear(3, 64),
+        nn.SELU(),
+        nn.Linear(64, 64),
+        nn.SELU(),
+        nn.Linear(64, 2),
+    )
+    ```
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+    `torch_wrapper` wraps the model so that `torchdyn` can call it as `model(t, x)` during ODE integration:
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+    ```python
+    # torch_wrapper concatenates x and t before passing to the underlying model
+    wrapped_model = torch_wrapper(model)
+    ```
+  </Step>
 
-### Step 3: Go live
+  <Step title="Train with ConditionalFlowMatcher">
+    `ConditionalFlowMatcher` generates the training signal. Call `sample_location_and_conditional_flow(x0, x1)` each iteration to get a random time `t`, the interpolated point `xt`, and the target vector field `ut`. Your model learns to predict `ut` given `[xt, t]`.
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+    ```python
+    from torchcfm.conditional_flow_matching import ConditionalFlowMatcher
+    from torchcfm.utils import sample_8gaussians, sample_moons
 
-## Next steps
+    # sigma=0.0 gives deterministic conditional flows (no noise added to xt)
+    FM = ConditionalFlowMatcher(sigma=0.0)
 
-Now that you have your docs running, explore these key features:
+    optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
 
-<CardGroup cols={2}>
+    for step in range(10_000):
+        optimizer.zero_grad()
 
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
+        # Sample source (8 Gaussians) and target (two moons)
+        x0 = sample_8gaussians(256)
+        x1 = sample_moons(256)
 
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
+        # Get training targets: t in [0,1], xt interpolated, ut target vector field
+        t, xt, ut = FM.sample_location_and_conditional_flow(x0, x1)
 
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
+        # Predict vector field: model input is [xt, t] concatenated along last dim
+        vt = model(torch.cat([xt, t[:, None]], dim=-1))
 
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
+        # Simple MSE loss against the conditional vector field
+        loss = torch.mean((vt - ut) ** 2)
+        loss.backward()
+        optimizer.step()
+    ```
 
-</CardGroup>
+    The loss directly regresses the neural network output against the analytically computed conditional vector field — no ODE simulation needed during training.
+  </Step>
 
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>
+  <Step title="Generate samples with NeuralODE">
+    At inference time, integrate the learned vector field from `t=0` (source noise) to `t=1` (target data) using `torchdyn`'s `NeuralODE`. The `trajectory` method returns intermediate states at each time step, which you can use to visualize the flow.
+
+    ```python
+    from torchdyn.core import NeuralODE
+    from torchcfm.utils import torch_wrapper, plot_trajectories
+
+    # Wrap the model for torchdyn's (t, x) forward signature
+    node = NeuralODE(
+        torch_wrapper(model),
+        solver="dopri5",
+        sensitivity="adjoint",
+        atol=1e-4,
+        rtol=1e-4,
+    )
+
+    with torch.no_grad():
+        # Start from source distribution
+        x0 = sample_8gaussians(1024)
+
+        # Integrate from t=0 to t=1; traj shape: [n_steps, batch, dim]
+        t_span = torch.linspace(0, 1, 100)
+        traj = node.trajectory(x0, t_span=t_span)
+
+    # Visualize the learned trajectories
+    plot_trajectories(traj)
+    ```
+
+    `traj[-1]` contains the generated samples at `t=1`, which should approximate the two-moons distribution.
+  </Step>
+</Steps>
+
+## Complete training script
+
+Here is the full example as a self-contained script:
+
+```python
+import torch
+import torch.nn as nn
+from torchdyn.core import NeuralODE
+
+from torchcfm.conditional_flow_matching import ConditionalFlowMatcher
+from torchcfm.utils import sample_8gaussians, sample_moons, torch_wrapper, plot_trajectories
+
+# --- Model ---
+model = nn.Sequential(
+    nn.Linear(3, 64), nn.SELU(),
+    nn.Linear(64, 64), nn.SELU(),
+    nn.Linear(64, 2),
+)
+
+# --- Training ---
+FM = ConditionalFlowMatcher(sigma=0.0)
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+
+for step in range(10_000):
+    optimizer.zero_grad()
+    x0 = sample_8gaussians(256)
+    x1 = sample_moons(256)
+    t, xt, ut = FM.sample_location_and_conditional_flow(x0, x1)
+    vt = model(torch.cat([xt, t[:, None]], dim=-1))
+    loss = torch.mean((vt - ut) ** 2)
+    loss.backward()
+    optimizer.step()
+
+# --- Generation ---
+node = NeuralODE(torch_wrapper(model), solver="dopri5", sensitivity="adjoint")
+with torch.no_grad():
+    traj = node.trajectory(sample_8gaussians(1024), t_span=torch.linspace(0, 1, 100))
+
+plot_trajectories(traj)
+```
+
+## Using OT-CFM for straighter trajectories
+
+Replace `ConditionalFlowMatcher` with `ExactOptimalTransportConditionalFlowMatcher` to use minibatch optimal transport couplings. OT-CFM pairs source and target samples according to the optimal transport plan rather than independently, which produces straighter flow trajectories and typically leads to faster convergence and better sample quality.
+
+```python
+from torchcfm.conditional_flow_matching import ExactOptimalTransportConditionalFlowMatcher
+
+# Drop-in replacement — same interface, OT-coupled pairs
+FM = ExactOptimalTransportConditionalFlowMatcher(sigma=0.0)
+
+# The rest of the training loop is identical
+t, xt, ut = FM.sample_location_and_conditional_flow(x0, x1)
+```
+
+The `ExactOptimalTransportConditionalFlowMatcher` internally calls `OTPlanSampler` (from `torchcfm.optimal_transport`) with `method="exact"` to compute the optimal coupling for each minibatch using the POT library.
+
+<Tip>
+For a full interactive walkthrough including trajectory visualization and method comparisons, open `examples/2D_tutorials/tutorial_training_8_gaussians_to_moons.ipynb` or run it directly in Google Colab.
+</Tip>

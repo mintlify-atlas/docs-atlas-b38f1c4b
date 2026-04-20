@@ -1,0 +1,89 @@
+---
+title: "TorchCFM: Conditional Flow Matching library for PyTorch"
+description: "TorchCFM provides simulation-free training for continuous normalizing flows, with OT-CFM, SB-CFM, and VP-CFM variants sharing a single consistent API."
+---
+
+TorchCFM is a PyTorch library for training **Continuous Normalizing Flows (CNFs)** using Conditional Flow Matching (CFM) — a simulation-free training objective that closes the performance gap between CNFs and diffusion models. Rather than simulating ODEs during training, CFM directly regresses a neural network against a target vector field, making training dramatically faster and more stable. TorchCFM packages five flow matching variants behind a consistent API so you can swap methods with a single import.
+
+## Key benefits
+
+- **Simulation-free training.** No ODE rollouts during the training loop. CFM constructs a regression target directly from pairs of source and target samples, eliminating the computational bottleneck that made classical CNFs slow to train.
+- **Unified API across variants.** Every flow matcher exposes the same `sample_location_and_conditional_flow(x0, x1)` interface, returning `(t, xt, ut)`. Switching from independent coupling to optimal transport coupling requires changing only one class name.
+- **Built-in optimal transport.** `ExactOptimalTransportConditionalFlowMatcher` and `SchrodingerBridgeConditionalFlowMatcher` use the [POT](https://pythonot.github.io/) library to compute exact or entropic OT plans at the minibatch level, producing straighter trajectories and faster inference.
+- **Compatible with standard ODE solvers.** Generated vector fields integrate cleanly with [torchdyn](https://torchdyn.org/) and [torchdiffeq](https://github.com/rtqichen/torchdiffeq) for inference-time trajectory generation.
+- **Broad application support.** The library ships examples for 2D toy datasets, CIFAR-10 image generation, single-cell dynamics, and tabular data via gradient-boosted trees.
+
+## Flow matching methods
+
+TorchCFM implements five conditional flow matching variants, each corresponding to a different choice of the coupling distribution `q(z)` between source and target:
+
+| Class | Coupling | Description |
+|-------|----------|-------------|
+| `ConditionalFlowMatcher` | `q(x0) q(x1)` | Independent coupling — the base CFM method from Tong et al. 2023 |
+| `ExactOptimalTransportConditionalFlowMatcher` | Exact OT plan `π(x0, x1)` | OT-CFM: uses batch optimal transport to pair samples, producing straighter flows |
+| `TargetConditionalFlowMatcher` | `q(x1)` | Lipman et al. 2023 style — learns a flow from a standard Gaussian to each data point |
+| `SchrodingerBridgeConditionalFlowMatcher` | Entropic OT plan `π_ε(x0, x1)` | SB-CFM / [SF]²M: approximates Schrödinger bridge marginals using regularized OT |
+| `VariancePreservingConditionalFlowMatcher` | `q(x0) q(x1)` | Albergo et al. 2023 trigonometric interpolants that preserve variance over time |
+
+All five classes live in `torchcfm.conditional_flow_matching` and are re-exported from the top-level `torchcfm` package.
+
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/installation">
+    Install TorchCFM via pip or set up a full conda environment for running examples
+  </Card>
+  <Card title="Quickstart" icon="bolt" href="/quickstart">
+    Train a flow from 8 Gaussians to two moons in under 50 lines of code
+  </Card>
+</CardGroup>
+
+## Research papers
+
+TorchCFM reproduces results from the following published works:
+
+**OT-CFM and the core CFM framework**
+
+[Improving and generalizing flow-based generative models with minibatch optimal transport](https://arxiv.org/abs/2302.00482) — Tong, Fatras, Malkin, Huguet, Zhang, Rector-Brooks, Wolf, Bengio. *Transactions on Machine Learning Research*, 2024.
+
+This paper introduces OT-CFM, which approximates the dynamical formulation of optimal transport by leveraging the static OT plan and optimal probability paths as training targets.
+
+**[SF]²M — Simulation-free Schrödinger bridges**
+
+[Simulation-free Schrödinger bridges via score and flow matching](https://arxiv.org/abs/2307.03672) — Tong, Malkin, Fatras, Atanackovic, Zhang, Huguet, Wolf, Bengio. *arXiv preprint*, 2023.
+
+This paper proposes Simulation-Free Score and Flow Matching ([SF]²M), combining OT-CFM with score-based methods to approximate Schrödinger bridges without simulation.
+
+The library also implements methods from several concurrent and related works:
+
+- **Flow Matching for Generative Modeling** (Lipman et al. 2023) — implemented as `TargetConditionalFlowMatcher`
+- **Building Normalizing Flows with Stochastic Interpolants** (Albergo et al. 2023) — implemented as `VariancePreservingConditionalFlowMatcher`
+- **Rectified Flow** (Liu et al. 2023) — reproduced in the 2D tutorial examples
+- **Action Matching** (Neklyudov et al. 2022) — included in the model comparison notebook
+- **Multisample Flow Matching** (Pooladian et al. 2023) — concurrent work on batch OT couplings
+- **Forest-Flow** (Jolicoeur-Martineau et al.) — tabular data generation via gradient-boosted trees, available as an optional extra
+
+## Project structure
+
+```
+conditional-flow-matching/
+│
+├── torchcfm/                          # Core pip-installable package
+│   ├── conditional_flow_matching.py   # All CFM classes
+│   ├── optimal_transport.py           # OT plan samplers (exact, Sinkhorn, partial)
+│   ├── utils.py                       # torch_wrapper, sampling helpers, plotting
+│   └── models/                        # Neural network architectures
+│       ├── models/                    # MLPs for 2D examples
+│       └── Unet/                      # U-Net for image generation
+│
+├── examples/                          # Jupyter notebooks
+│   ├── 2D_tutorials/                  # Toy dataset experiments and visualizations
+│   ├── images/                        # MNIST and CIFAR-10 generation
+│   └── cifar10/                       # CIFAR-10 experiments (FID ~3.5)
+│
+└── runner/                            # PyTorch Lightning training scripts (V0)
+```
+
+The `torchcfm` package is the stable public API. The `examples/` directory contains self-contained Jupyter notebooks that demonstrate each method, and the `runner/` directory holds the original PyTorch Lightning + Hydra training infrastructure from the paper experiments.
+
+<Note>
+The `runner/` directory corresponds to the original V0 codebase used to produce the paper results. For new projects, use the `torchcfm` package directly.
+</Note>

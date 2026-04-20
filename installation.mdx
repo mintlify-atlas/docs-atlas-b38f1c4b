@@ -1,0 +1,112 @@
+---
+title: "Install TorchCFM"
+description: "Install TorchCFM via pip for minimal usage, or clone the repository for full example access including notebooks and training scripts."
+---
+
+TorchCFM is available on [PyPI](https://pypi.org/project/torchcfm/) and can be installed with a single command. If you only need the flow matching classes and utilities, the pip install is all you need. If you want to run the included Jupyter notebooks and training scripts, follow the full installation from source.
+
+## Quick install
+
+```bash
+pip install torchcfm
+```
+
+This installs the `torchcfm` package and all required dependencies. You can immediately import any flow matcher class:
+
+```python
+from torchcfm.conditional_flow_matching import ConditionalFlowMatcher
+```
+
+## Full installation from source
+
+Use this path to run the example notebooks, reproduce paper experiments, or contribute to the library.
+
+<Steps>
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/atong01/conditional-flow-matching.git
+    cd conditional-flow-matching
+    ```
+  </Step>
+
+  <Step title="Create a conda environment">
+    Creating an isolated environment avoids dependency conflicts with other PyTorch projects.
+
+    ```bash
+    conda create -n torchcfm python=3.10
+    conda activate torchcfm
+    ```
+  </Step>
+
+  <Step title="Install PyTorch">
+    Install PyTorch for your platform and CUDA version by following the official instructions at [pytorch.org/get-started](https://pytorch.org/get-started/locally/). TorchCFM requires PyTorch ≥ 1.11.0.
+
+    ```bash
+    # Example for CUDA 11.8 — check pytorch.org for the exact command for your system
+    pip install torch torchvision --index-url https://download.pytorch.org/whl/cu118
+    ```
+  </Step>
+
+  <Step title="Install dependencies">
+    ```bash
+    pip install -r requirements.txt
+    ```
+  </Step>
+
+  <Step title="Install the torchcfm package">
+    Install the package in editable mode so that changes to the source are reflected immediately.
+
+    ```bash
+    pip install -e .
+    ```
+  </Step>
+</Steps>
+
+## Key dependencies
+
+The following packages are installed automatically with `pip install torchcfm`:
+
+| Package | Purpose |
+|---------|---------|
+| `torch>=1.11.0` | Core tensor operations and autograd |
+| `torchdyn>=1.0.6` | Neural ODE solvers for inference-time trajectory integration |
+| `torchdiffeq` | ODE integration backend used by torchdyn |
+| `pot` | Python Optimal Transport library for exact and Sinkhorn OT plan computation |
+| `scipy` | Scientific computing utilities |
+| `scikit-learn` | Data sampling and preprocessing helpers |
+| `numpy` | Array operations |
+| `matplotlib` | Plotting trajectories and vector fields |
+| `absl-py` | Flag parsing for training scripts |
+| `pandas>=2.2.2` | Tabular data handling |
+
+<Note>
+`torchdyn` version 1.0.4 on PyPI is broken — the requirement is pinned to `>=1.0.6`. The `requirements.txt` installs `torchvision` and additional packages (`scprep`, `scanpy`, `clean-fid`) needed for the image and single-cell examples but not required for the core package.
+</Note>
+
+## Set up Jupyter notebooks
+
+After installing the package, register the conda environment as a Jupyter kernel so the example notebooks can find your installed packages.
+
+```bash
+# Install the ipykernel bridge
+conda install -c anaconda ipykernel
+
+# Register the environment as a Jupyter kernel
+python -m ipykernel install --user --name=torchcfm
+```
+
+Then launch Jupyter and select the **torchcfm** kernel when opening any notebook in the `examples/` directory.
+
+## Optional: forest-flow extra
+
+TorchCFM includes an optional dependency group for tabular data generation with gradient-boosted trees, based on the [ForestDiffusion](https://github.com/SamsungSAILMontreal/ForestDiffusion) paper:
+
+```bash
+pip install "torchcfm[forest-flow]"
+```
+
+This installs `xgboost`, `scikit-learn`, and `ForestDiffusion` on top of the base package. You only need this if you are working with the tabular data examples.
+
+<Tip>
+If you are just exploring TorchCFM, start with the `examples/2D_tutorials/tutorial_training_8_gaussians_to_moons.ipynb` notebook — it covers the full training loop with `ConditionalFlowMatcher` and runs in Google Colab without any local setup.
+</Tip>

@@ -1,0 +1,123 @@
+---
+title: "2D flow matching tutorials and toy examples"
+description: "Interactive Jupyter notebooks demonstrating CFM, OT-CFM, and action matching on 2D datasets like 8 Gaussians to two moons with trajectory visualization."
+---
+
+The 2D tutorial notebooks provide a hands-on introduction to Conditional Flow Matching using low-dimensional toy datasets. They cover the full training loop—from sampling source and target distributions to integrating a learned vector field and visualizing particle trajectories—making them the fastest path to understanding how TorchCFM works before scaling to higher-dimensional tasks.
+
+## Available notebooks
+
+<CardGroup cols={2}>
+  <Card title="8 Gaussians to moons" icon="circle-play" href="https://colab.research.google.com/github/atong01/conditional-flow-matching/blob/master/examples/2D_tutorials/tutorial_training_8_gaussians_to_moons.ipynb">
+    Minimal end-to-end CFM example. Trains an MLP to map 8 Gaussian blobs to a two-moons distribution and plots the resulting trajectories.
+  </Card>
+  <Card title="Model comparison" icon="chart-bar" href="https://colab.research.google.com/github/atong01/conditional-flow-matching/blob/master/examples/2D_tutorials/model-comparison-plotting.ipynb">
+    Side-by-side comparison of CFM variants with animated trajectory GIFs. Reproduces the density and vector field visualizations from the OT-CFM paper.
+  </Card>
+  <Card title="Flow matching tutorial" icon="book-open">
+    Step-by-step walkthrough of the `ConditionalFlowMatcher` API covering independent CFM, OT-CFM, and the Schrödinger bridge variant.
+  </Card>
+  <Card title="SF²M tutorial" icon="book-open">
+    Demonstrates Simulation-Free Score and Flow Matching ([SF]²M), combining OT-CFM with score-based methods to approximate Schrödinger bridges.
+  </Card>
+  <Card title="Unreasonable performance of minibatch OT" icon="flask">
+    Empirically explores why minibatch optimal transport produces straighter trajectories than independent coupling, even on toy 2D data.
+  </Card>
+  <Card title="Maximum likelihood CNF" icon="book-open">
+    Shows how to train a continuous normalizing flow with a maximum likelihood objective using TorchCFM as the training target.
+  </Card>
+</CardGroup>
+
+<Note>
+  All notebooks can be run in Google Colab without any local installation. Click the "Run in Google Colab" badge inside each notebook, or use the links above.
+</Note>
+
+## Training loop walkthrough
+
+The snippet below reproduces the core training loop from `tutorial_training_8_gaussians_to_moons.ipynb`. It uses the `ConditionalFlowMatcher`, an `MLP` backbone, and `torchdyn` for ODE integration.
+
+### Dataset utilities
+
+`torchcfm.utils` provides two ready-made 2D samplers:
+
+| Function | Description |
+|---|---|
+| `sample_8gaussians(n)` | Returns `n` points drawn from 8 Gaussian blobs arranged in a ring, scaled to radius 5. |
+| `sample_moons(n)` | Returns `n` points from a two-moons distribution via `torchdyn`, scaled and shifted. |
+| `eight_normal_sample(n, dim, scale, var)` | Lower-level helper that constructs the 8-Gaussian mixture with configurable scale and variance. |
+
+### Full training example
+
+```python train_8gaussians_to_moons.py
+import torch
+from torchdyn.core import NeuralODE
+
+from torchcfm.conditional_flow_matching import ConditionalFlowMatcher
+from torchcfm.models.models import MLP
+from torchcfm.utils import sample_8gaussians, sample_moons, torch_wrapper, plot_trajectories
+
+# --- Model and optimizer ---
+model = MLP(dim=2, time_varying=True)
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+
+# --- Flow matcher (independent coupling, sigma=0) ---
+FM = ConditionalFlowMatcher(sigma=0.0)
+
+# --- Training loop ---
+for step in range(10_000):
+    optimizer.zero_grad()
+
+    x0 = sample_8gaussians(256)   # source: 8 Gaussians
+    x1 = sample_moons(256)        # target: two moons
+
+    # Sample time t, interpolated point xt, and target vector field ut
+    t, xt, ut = FM.sample_location_and_conditional_flow(x0, x1)
+
+    # Predict vector field and compute loss
+    vt = model(torch.cat([xt, t[:, None]], dim=-1))
+    loss = torch.mean((vt - ut) ** 2)
+
+    loss.backward()
+    optimizer.step()
+
+# --- Generate samples with a Neural ODE ---
+node = NeuralODE(torch_wrapper(model), solver="dopri5", sensitivity="adjoint")
+
+with torch.no_grad():
+    traj = node.trajectory(
+        sample_8gaussians(1024),
+        t_span=torch.linspace(0, 1, 100),
+    )
+
+plot_trajectories(traj)
+```
+
+### Switching to OT-CFM
+
+Replace the `ConditionalFlowMatcher` with `ExactOptimalTransportConditionalFlowMatcher` to use minibatch optimal transport couplings. The rest of the loop is identical:
+
+```python ot_cfm_swap.py
+from torchcfm.conditional_flow_matching import ExactOptimalTransportConditionalFlowMatcher
+
+FM = ExactOptimalTransportConditionalFlowMatcher(sigma=0.0)
+# The training loop above works without any further changes.
+```
+
+<Tip>
+  OT-CFM produces straighter trajectories than independent CFM, which means the ODE integrator can use fewer function evaluations at inference time—useful when speed matters.
+</Tip>
+
+## Trajectory visualization
+
+`plot_trajectories` from `torchcfm.utils` expects a trajectory tensor of shape `(T, N, 2)` produced by `NeuralODE.trajectory`. It renders:
+
+- **Black dots** — prior samples at `t = 0`
+- **Olive dots** — intermediate trajectory positions
+- **Blue dots** — generated samples at `t = 1`
+
+```python plot_example.py
+from torchcfm.utils import plot_trajectories
+
+# traj shape: (T, N, 2)
+plot_trajectories(traj)
+```

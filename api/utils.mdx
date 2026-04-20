@@ -1,0 +1,218 @@
+---
+title: "Utility functions for sampling and visualization"
+description: "TorchCFM utilities include dataset samplers for 2D experiments, a torchdyn-compatible model wrapper, and trajectory visualization tools."
+---
+
+`torchcfm.utils` provides everything you need to run 2D toy experiments: samplers that generate source and target distributions, a wrapper that makes any PyTorch model compatible with the `torchdyn` ODE solver interface, and a plotting helper that visualizes the trajectories produced by a trained flow model.
+
+## Dataset samplers
+
+### eight_normal_sample
+
+```python
+from torchcfm.utils import eight_normal_sample
+
+eight_normal_sample(n: int, dim: int, scale: float = 1, var: float = 1) -> Tensor
+```
+
+Samples `n` points from a mixture of eight isotropic Gaussians whose centers are arranged in a circle. The centers sit at the eight cardinal and intercardinal unit-vector positions scaled by `scale`.
+
+<ParamField path="n" type="integer" required>
+  Number of samples to draw.
+</ParamField>
+
+<ParamField path="dim" type="integer" required>
+  Dimensionality of each sample. The covariance of each component is `sqrt(var) * I_dim`.
+</ParamField>
+
+<ParamField path="scale" type="float" default="1">
+  Scales all eight center coordinates by this factor.
+</ParamField>
+
+<ParamField path="var" type="float" default="1">
+  Variance of each Gaussian component. The standard deviation per axis is `sqrt(var)`.
+</ParamField>
+
+Returns a `Tensor` of shape `(n, dim)`.
+
+---
+
+### sample_moons
+
+```python
+from torchcfm.utils import sample_moons
+
+sample_moons(n: int) -> Tensor
+```
+
+Samples `n` points from the two-moons dataset by calling `torchdyn.datasets.generate_moons` with `noise=0.2`, then applying the affine transform `x * 3 - 1`.
+
+<ParamField path="n" type="integer" required>
+  Number of samples to draw.
+</ParamField>
+
+Returns a `Tensor` of shape `(n, 2)`.
+
+---
+
+### sample_8gaussians
+
+```python
+from torchcfm.utils import sample_8gaussians
+
+sample_8gaussians(n: int) -> Tensor
+```
+
+Convenience wrapper around `eight_normal_sample` with fixed hyperparameters `scale=5`, `var=0.1`, and `dim=2`. Returns float32 samples suitable for direct use with 2D flow matching experiments.
+
+<ParamField path="n" type="integer" required>
+  Number of samples to draw.
+</ParamField>
+
+Returns a `Tensor` of shape `(n, 2)`.
+
+---
+
+## Model wrapper
+
+### torch_wrapper
+
+`torch_wrapper` adapts any PyTorch model to the calling convention expected by `torchdyn`'s `NeuralODE`, which passes `(t, x)` rather than a single concatenated tensor. It prepends the batch-broadcast time scalar to the spatial input along the feature axis.
+
+```python
+from torchcfm.utils import torch_wrapper
+
+class torch_wrapper(torch.nn.Module):
+    def __init__(self, model: torch.nn.Module)
+    def forward(self, t: Tensor, x: Tensor, *args, **kwargs) -> Tensor
+```
+
+<ParamField path="model" type="torch.nn.Module" required>
+  The underlying time-varying model. Its `forward` method must accept a single tensor of shape `(bs, dim + 1)` where the last column is time.
+</ParamField>
+
+#### forward
+
+```python
+torch_wrapper.forward(t: Tensor, x: Tensor, *args, **kwargs) -> Tensor
+```
+
+Concatenates `x` (shape `(bs, dim)`) with `t.repeat(x.shape[0])[:, None]` (shape `(bs, 1)`) along axis 1, then calls `self.model` on the result.
+
+<ParamField path="t" type="Tensor" required>
+  Scalar time value (shape `()` or `(1,)`).
+</ParamField>
+
+<ParamField path="x" type="Tensor" required>
+  Spatial input, shape `(bs, dim)`.
+</ParamField>
+
+Returns the model output, shape `(bs, out_dim)`.
+
+---
+
+## Visualization
+
+### plot_trajectories
+
+```python
+from torchcfm.utils import plot_trajectories
+
+plot_trajectories(traj: np.ndarray) -> None
+```
+
+Plots up to 2000 ODE trajectories on a 6×6 matplotlib figure. Source samples are shown in black, the flow path in olive, and the final samples in blue. Calls `plt.show()` internally.
+
+<ParamField path="traj" type="np.ndarray" required>
+  Trajectory array of shape `(timesteps, n, 2)`, as returned by `torchdyn`'s `NeuralODE` trajectory output. Only 2D data (last dimension = 2) is supported.
+</ParamField>
+
+<Note>
+  `plot_trajectories` always renders to a new figure with `plt.figure()` and calls `plt.show()` at the end. In non-interactive environments, call `plt.savefig(...)` before `plt.show()` or override the function to save rather than display.
+</Note>
+
+## Low-level helper
+
+### pad_t_like_x
+
+```python
+from torchcfm.conditional_flow_matching import pad_t_like_x
+
+pad_t_like_x(t, x) -> Tensor | float | int
+```
+
+Reshapes a scalar or batch time vector `t` so it broadcasts correctly against a data tensor `x` with arbitrary spatial dimensions. If `t` is a Python float or int it is returned unchanged. Otherwise `t` is reshaped from `(bs,)` to `(bs, 1, 1, ...)` matching the number of dimensions in `x`.
+
+<ParamField path="t" type="FloatTensor | float | int" required>
+  Scalar or batch time values. Shape `(bs,)`, or a plain Python float/int.
+</ParamField>
+
+<ParamField path="x" type="Tensor" required>
+  Reference data tensor. Shape `(bs, *dim)`. Only the number of dimensions is used.
+</ParamField>
+
+Returns `t` reshaped to `(bs, 1, ..., 1)` with `x.dim() - 1` trailing singleton dimensions, or the original scalar unchanged.
+
+This function is used internally by all `ConditionalFlowMatcher` subclasses to ensure time values broadcast correctly against image or volumetric data.
+
+---
+
+## Full training and inference example
+
+```python
+import torch
+from torchdyn.core import NeuralODE
+
+from torchcfm.conditional_flow_matching import ConditionalFlowMatcher
+from torchcfm.models.models import MLP
+from torchcfm.utils import (
+    plot_trajectories,
+    sample_8gaussians,
+    sample_moons,
+    torch_wrapper,
+)
+
+# --- Model and optimizer ---
+model = MLP(dim=2, time_varying=True)
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+FM = ConditionalFlowMatcher(sigma=0.1)
+
+# --- Training loop ---
+for step in range(10_000):
+    optimizer.zero_grad()
+    x0 = torch.randn(256, 2)          # standard Gaussian source
+    x1 = sample_8gaussians(256)       # 8-Gaussian target
+    t, xt, ut = FM.sample_location_and_conditional_flow(x0, x1)
+    # Concatenate time for the time-varying MLP
+    xt_t = torch.cat([xt, t[:, None]], dim=1)
+    loss = torch.mean((model(xt_t) - ut) ** 2)
+    loss.backward()
+    optimizer.step()
+
+# --- Inference with torchdyn NeuralODE ---
+model.eval()
+node = NeuralODE(torch_wrapper(model), solver="dopri5", sensitivity="adjoint")
+
+with torch.no_grad():
+    x_init = torch.randn(1024, 2)
+    t_span = torch.linspace(0, 1, 100)
+    traj = node.trajectory(x_init, t_span=t_span)
+    # traj shape: (100, 1024, 2)
+
+# --- Visualize ---
+plot_trajectories(traj.numpy())
+```
+
+### Two-moons experiment
+
+```python
+import torch
+from torchcfm.utils import sample_moons
+
+# Source: standard Gaussian; target: two-moons
+x0 = torch.randn(512, 2)
+x1 = sample_moons(512)
+
+print(x0.shape)  # (512, 2)
+print(x1.shape)  # (512, 2)
+```

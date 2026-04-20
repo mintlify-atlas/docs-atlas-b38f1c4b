@@ -1,122 +1,89 @@
 {
   "$schema": "https://mintlify.com/docs.json",
-  "theme": "mint",
-  "name": "Mint Starter Kit",
+  "name": "TorchCFM",
+  "theme": "luma",
   "colors": {
-    "primary": "#16A34A",
-    "light": "#07C983",
-    "dark": "#15803D"
+    "primary": "#912d37",
+    "light": "#776f67",
+    "dark": "#d3cfcc"
   },
-  "favicon": "/favicon.svg",
+  "favicon": "https://media.brand.dev/a9c233d9-1c9d-41a0-a4b7-80871208abd3.jpg",
+  "logo": {
+    "light": "https://media.brand.dev/ece49174-2a20-4c7b-9c29-816ee7fb7208.svg",
+    "dark": "https://media.brand.dev/ece49174-2a20-4c7b-9c29-816ee7fb7208.svg"
+  },
+  "navbar": {
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/atong01/conditional-flow-matching"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/atong01/conditional-flow-matching"
+    }
+  },
   "navigation": {
     "tabs": [
       {
-        "tab": "Guides",
+        "tab": "Documentation",
         "groups": [
           {
-            "group": "Getting started",
+            "group": "Get Started",
             "pages": [
-              "index",
-              "quickstart",
-              "development"
+              "introduction",
+              "installation",
+              "quickstart"
             ]
           },
           {
-            "group": "Customization",
+            "group": "Core Concepts",
             "pages": [
-              "essentials/settings",
-              "essentials/navigation"
+              "concepts/flow-matching",
+              "concepts/optimal-transport",
+              "concepts/schrodinger-bridges"
             ]
           },
           {
-            "group": "Writing content",
+            "group": "Examples",
             "pages": [
-              "essentials/markdown",
-              "essentials/code",
-              "essentials/images",
-              "essentials/reusable-snippets"
-            ]
-          },
-          {
-            "group": "AI tools",
-            "pages": [
-              "ai-tools/cursor",
-              "ai-tools/claude-code",
-              "ai-tools/windsurf"
+              "examples/2d-tutorials",
+              "examples/image-generation",
+              "examples/single-cell",
+              "examples/tabular-data"
             ]
           }
         ]
       },
       {
-        "tab": "API reference",
+        "tab": "API Reference",
         "groups": [
           {
-            "group": "API documentation",
+            "group": "Flow Matchers",
             "pages": [
-              "api-reference/introduction"
+              "api/conditional-flow-matcher",
+              "api/exact-ot-flow-matcher",
+              "api/target-flow-matcher",
+              "api/schrodinger-bridge-flow-matcher",
+              "api/variance-preserving-flow-matcher"
             ]
           },
           {
-            "group": "Endpoint examples",
+            "group": "Optimal Transport",
             "pages": [
-              "api-reference/endpoint/get",
-              "api-reference/endpoint/create",
-              "api-reference/endpoint/delete",
-              "api-reference/endpoint/webhook"
+              "api/ot-plan-sampler",
+              "api/wasserstein"
+            ]
+          },
+          {
+            "group": "Models & Utilities",
+            "pages": [
+              "api/models",
+              "api/utils"
             ]
           }
         ]
       }
-    ],
-    "global": {
-      "anchors": [
-        {
-          "anchor": "Documentation",
-          "href": "https://mintlify.com/docs",
-          "icon": "book-open-cover"
-        },
-        {
-          "anchor": "Blog",
-          "href": "https://mintlify.com/blog",
-          "icon": "newspaper"
-        }
-      ]
-    }
-  },
-  "logo": {
-    "light": "/logo/light.svg",
-    "dark": "/logo/dark.svg"
-  },
-  "navbar": {
-    "links": [
-      {
-        "label": "Support",
-        "href": "mailto:hi@mintlify.com"
-      }
-    ],
-    "primary": {
-      "type": "button",
-      "label": "Dashboard",
-      "href": "https://dashboard.mintlify.com"
-    }
-  },
-  "contextual": {
-    "options": [
-     "copy",
-     "view",
-     "chatgpt",
-     "claude",
-     "perplexity",
-     "mcp",
-     "cursor",
-     "vscode"
-   ]
-  },
-  "footer": {
-    "socials": {
-      "x": "https://x.com/mintlify",
-      "github": "https://github.com/mintlify",
-      "linkedin": "https://linkedin.com/company/mintlify"
-    }
+    ]
   }
 }

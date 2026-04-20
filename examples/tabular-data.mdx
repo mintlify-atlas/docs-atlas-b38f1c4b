@@ -1,0 +1,109 @@
+---
+title: "Tabular data generation with XGBoost and CFM"
+description: "Generate synthetic tabular data by combining XGBoost gradient-boosted trees with conditional flow matching via the ForestDiffusion integration."
+---
+
+Most flow matching implementations use neural networks as the vector field model. For tabular data, gradient-boosted trees consistently outperform neural networks, motivating the Forest-Flow method ([Jolicoeur-Martineau et al. 2023](https://arxiv.org/abs/2309.09968)): **learn the CFM vector field with XGBoost models instead of an MLP**. TorchCFM ships a minimal self-contained implementation of this approach in `examples/tabular/`.
+
+## How XGBoost + CFM works
+
+Standard CFM trains a neural network `v_θ(x, t)` to match the conditional vector field `u_t(x₁ | x₀) = x₁ - x₀`. Forest-Flow replaces the neural network with an ensemble of XGBoost regressors—one per output dimension—trained on the same regression objective.
+
+The key insight is that XGBoost models are already strong regressors on tabular data, so they fit the flow matching target more accurately than a small MLP while requiring far less hyperparameter tuning. The full method and experiments are described in [Generating and Imputing Tabular Data via Diffusion and Flow-based Gradient-Boosted Trees](https://arxiv.org/abs/2309.09968).
+
+## Available notebook
+
+<Card title="Tabular data generation" icon="table">
+  `examples/tabular/Tabular_Data_Generation_with_XGBoost_Conditional_Flow_Matching.ipynb` — a self-contained demonstration of Forest-Flow on the Iris dataset. Covers training, sampling, and comparing generated distributions to the original data.
+</Card>
+
+## Installation
+
+The tabular example depends on `ForestDiffusion`, which is available as an optional extra:
+
+<Tabs>
+  <Tab title="PyPI extra">
+    ```bash
+    pip install "torchcfm[forest-flow]"
+    ```
+  </Tab>
+  <Tab title="From source">
+    ```bash
+    git clone https://github.com/atong01/conditional-flow-matching.git
+    cd conditional-flow-matching
+    pip install -e '.[forest-flow]'
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  The `forest-flow` extra installs the [ForestDiffusion](https://github.com/SamsungSAILMontreal/ForestDiffusion) package from Samsung SAIL Montreal, which provides the XGBoost-backed vector field implementation.
+</Note>
+
+## Running the notebook
+
+<Steps>
+  <Step title="Install the package with the forest-flow extra">
+    ```bash
+    pip install -e '.[forest-flow]'
+    ```
+  </Step>
+  <Step title="Install the Jupyter kernel">
+    ```bash
+    conda install -c anaconda ipykernel
+    python -m ipykernel install --user --name=torchcfm
+    ```
+  </Step>
+  <Step title="Open the notebook">
+    Launch Jupyter and select the `torchcfm` kernel, then open:
+
+    ```
+    examples/tabular/Tabular_Data_Generation_with_XGBoost_Conditional_Flow_Matching.ipynb
+    ```
+  </Step>
+</Steps>
+
+## Usage pattern
+
+The Forest-Flow approach uses TorchCFM's `ConditionalFlowMatcher` to generate training targets (interpolated points `x_t` and target vectors `u_t`), then fits XGBoost regressors to those targets rather than backpropagating through a neural network.
+
+```python forest_flow_pattern.py
+import numpy as np
+import torch
+from torchcfm.conditional_flow_matching import ConditionalFlowMatcher
+
+# Example: Iris dataset (150 samples, 4 features)
+# x1: real data samples, x0: Gaussian noise samples of the same shape
+x1 = torch.tensor(iris_data, dtype=torch.float32)   # shape (n, 4)
+x0 = torch.randn_like(x1)                            # standard Gaussian source
+
+FM = ConditionalFlowMatcher(sigma=0.0)
+
+# Generate training targets for the XGBoost models
+t, xt, ut = FM.sample_location_and_conditional_flow(x0, x1)
+
+# xt: interpolated points, shape (n, 4)  — XGBoost input features + t
+# ut: target vector field,  shape (n, 4) — XGBoost regression targets
+
+# The ForestDiffusion package wraps XGBoost fitting and sampling;
+# see the notebook for the full ForestDiffusion API.
+X_train = np.concatenate([xt.numpy(), t[:, None].numpy()], axis=1)
+y_train = ut.numpy()  # fit one XGBoost regressor per output column
+```
+
+<Tip>
+  Forest-Flow is particularly effective when your tabular dataset is small (hundreds to low thousands of rows). Neural networks typically need more data to generalize well on tabular tasks.
+</Tip>
+
+## Reference
+
+If you use the tabular generation functionality, please cite the original Forest-Flow paper:
+
+```bibtex
+@article{jolicoeurmartineau2023generating,
+  title={Generating and Imputing Tabular Data via Diffusion and Flow-based Gradient-Boosted Trees},
+  author={Jolicoeur-Martineau, Alexia and Fatras, Kilian and Kachman, Tal},
+  journal={arXiv preprint arXiv:2309.09968},
+  year={2023}
+}
+```

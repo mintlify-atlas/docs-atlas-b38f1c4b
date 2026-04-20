@@ -1,0 +1,146 @@
+---
+title: "Schrödinger bridges and [SF]²M"
+description: "SB-CFM and [SF]²M approximate Schrödinger bridges via entropic OT, enabling stochastic flow matching with score-based diffusion, simulation-free."
+---
+
+A Schrödinger bridge is the stochastic process that transports one distribution to another while minimizing the KL divergence from a reference Brownian motion. It can be thought of as the stochastic analogue of optimal transport: where OT-CFM finds the most direct deterministic path, a Schrödinger bridge finds the most likely stochastic path consistent with the endpoint distributions. TorchCFM implements two approximations: **SB-CFM**, which matches the marginals of the Schrödinger bridge using conditional flow matching, and **[SF]²M**, which adds score matching to recover the full stochastic dynamics.
+
+## Deterministic OT-CFM vs. stochastic SB-CFM
+
+OT-CFM produces deterministic straight-line flows: each source sample $x_0$ maps to exactly one target $x_1$ via a linear interpolation. The learned vector field integrates to a deterministic ODE at inference time.
+
+SB-CFM instead couples samples via an **entropically regularized** OT plan $\pi_\varepsilon(x_0, x_1)$. The regularization $\varepsilon = 2\sigma^2$ introduces stochasticity: the conditional probability path now has time-varying standard deviation $\sigma_t = \sigma\sqrt{t(1-t)}$, which is nonzero everywhere in $(0, 1)$. The resulting flows are stochastic SDEs rather than ODEs.
+
+<Note>
+As $\sigma \to 0$, `SchrodingerBridgeConditionalFlowMatcher` recovers OT-CFM: the entropic regularization vanishes, the probability path collapses to the deterministic linear interpolant, and the conditional vector field reduces to $x_1 - x_0$.
+</Note>
+
+## How SchrodingerBridgeConditionalFlowMatcher works
+
+`SchrodingerBridgeConditionalFlowMatcher` overrides three methods from the base `ConditionalFlowMatcher`:
+
+**Entropic OT coupling.** The constructor creates an `OTPlanSampler` with regularization $\text{reg} = 2\sigma^2$, which is the correct entropic regularization for the Schrödinger bridge at noise level $\sigma$:
+
+```python
+self.ot_sampler = OTPlanSampler(method=ot_method, reg=2 * self.sigma**2)
+```
+
+**Time-varying sigma.** Unlike the base class where $\sigma_t$ is constant, here:
+
+$$
+\sigma_t = \sigma \sqrt{t(1-t)}
+$$
+
+This peaks at $t = 0.5$ and is zero at the endpoints, consistent with the Brownian bridge:
+
+```python
+def compute_sigma_t(self, t):
+    return self.sigma * torch.sqrt(t * (1 - t))
+```
+
+**Modified conditional vector field.** The vector field gains a correction term that accounts for the stochastic deviations away from the mean path:
+
+$$
+u_t(x_t \mid x_0, x_1) = \frac{1 - 2t}{2t(1-t)}\,(x_t - \mu_t) + (x_1 - x_0)
+$$
+
+where $\mu_t = t\,x_1 + (1-t)\,x_0$ is the linear mean. The first term contracts the stochastic deviation back toward the mean; the second term drives the flow toward $x_1$.
+
+## The sigma parameter
+
+`sigma` is the single hyperparameter controlling the amount of stochasticity. It must be strictly positive:
+
+<Warning>
+`sigma` must be strictly positive. Setting `sigma=0` raises a `ValueError`. Values below `1e-3` trigger a warning about numerical instability — the conditional vector field involves $1/(t(1-t))$, which blows up near the endpoints when $\sigma$ is small.
+</Warning>
+
+| `sigma` value | Behavior |
+|---|---|
+| Large (e.g. `1.0`) | High stochasticity; broad probability paths; strongly entropic coupling |
+| Small (e.g. `0.01`) | Near-deterministic; approaches OT-CFM; potential instability near $t=0$ and $t=1$ |
+| Very small (`< 1e-3`) | Numerical instability warning; avoid unless you know what you're doing |
+
+## Code example
+
+```python
+from torchcfm.conditional_flow_matching import SchrodingerBridgeConditionalFlowMatcher
+import torch
+
+# sigma=1.0 is the default; use exact OT (default) for small-to-medium batches
+FM = SchrodingerBridgeConditionalFlowMatcher(sigma=1.0, ot_method="exact")
+
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-4)
+
+for x0, x1 in dataloader:
+    optimizer.zero_grad()
+
+    # Internally: re-pair via entropic OT plan, then sample stochastic path
+    t, xt, ut = FM.sample_location_and_conditional_flow(x0, x1)
+
+    # Regress against the SB conditional vector field
+    model_input = torch.cat([xt, t[:, None]], dim=-1)
+    loss = torch.mean((model(model_input) - ut) ** 2)
+    loss.backward()
+    optimizer.step()
+```
+
+<Note>
+The training loop is identical to plain CFM and OT-CFM. Only the class changes — TorchCFM handles the entropic coupling, the stochastic probability path, and the modified vector field internally.
+</Note>
+
+## [SF]²M: simulation-free score and flow matching
+
+SB-CFM matches the marginals $p_t$ of the Schrödinger bridge but does not recover the full SDE. **[SF]²M** (Simulation-Free Score and Flow Matching) extends SB-CFM by also learning the score $\nabla \log p_t(x_t)$, which is needed to simulate the stochastic dynamics at inference time.
+
+The score is estimated using the known conditional score of the Gaussian probability path and combined with the flow-matching objective via a weighting function $\lambda(t)$.
+
+### The compute_lambda method
+
+`compute_lambda` returns the score weighting $\lambda(t)$ used to balance the flow-matching and score-matching losses in the [SF]²M objective (Eq. 23 of Tong et al. 2023b):
+
+$$
+\lambda(t) = \frac{2\,\sigma_t}{\sigma^2}
+$$
+
+```python
+# Retrieve the score weighting at each timestep
+lambda_t = FM.compute_lambda(t)  # shape: (bs,)
+```
+
+In practice, [SF]²M trains two outputs: the vector field $v_\theta$ and the score $s_\theta$. The score-matching term is weighted by $\lambda(t)$:
+
+```python
+t, xt, ut, eps = FM.sample_location_and_conditional_flow(x0, x1, return_noise=True)
+
+# Model predicts both vector field and score
+vt_pred, st_pred = model(torch.cat([xt, t[:, None]], dim=-1))
+
+# Conditional score: -eps / sigma_t
+sigma_t = FM.compute_sigma_t(t)
+conditional_score = -eps / (sigma_t + 1e-8)
+
+lambda_t = FM.compute_lambda(t)
+
+# Combined [SF]²M loss
+flow_loss = torch.mean((vt_pred - ut) ** 2)
+score_loss = torch.mean(lambda_t * (st_pred - conditional_score) ** 2)
+loss = flow_loss + score_loss
+```
+
+<Tip>
+Use `return_noise=True` in `sample_location_and_conditional_flow` to get the noise $\varepsilon$ needed to compute the conditional score $-\varepsilon / \sigma_t$ for the [SF]²M score-matching term.
+</Tip>
+
+## Choosing between SB-CFM and OT-CFM
+
+<AccordionGroup>
+  <Accordion title="Use OT-CFM when you want deterministic inference">
+    `ExactOptimalTransportConditionalFlowMatcher` produces deterministic straight-line flows that integrate as ODEs. Faster at inference; fewer NFE. The right default for most generative modeling tasks.
+  </Accordion>
+  <Accordion title="Use SB-CFM when you need stochastic dynamics">
+    `SchrodingerBridgeConditionalFlowMatcher` matches Schrödinger bridge marginals and is appropriate when stochastic trajectories are meaningful — for example, modeling diffusion processes or single-cell dynamics where trajectory noise is scientifically relevant.
+  </Accordion>
+  <Accordion title="Use [SF]²M when you need the full Schrödinger bridge">
+    Add score matching on top of SB-CFM to simulate the full SDE with the learned score. Required when the task involves Bayesian inference or sampling from a posterior that requires correct stochastic dynamics, not just correct marginals.
+  </Accordion>
+</AccordionGroup>

@@ -1,0 +1,105 @@
+---
+title: "Single-cell dynamics modeling with OT-CFM"
+description: "Use TorchCFM to model cell population trajectories over time, leveraging optimal transport couplings to match unpaired source and target cell distributions."
+---
+
+Single-cell RNA sequencing produces snapshots of gene expression across a population of cells at discrete time points, but cells are destroyed during measurement, so the same cell cannot be tracked across time. Flow matching is well-suited to this problem: it learns a continuous-time vector field that transports an early-timepoint cell distribution toward a later-timepoint distribution, providing a biologically interpretable model of cell state transitions.
+
+## Why flow matching fits single-cell data
+
+Single-cell trajectory inference is an unpaired problem. You have a set of source cells `x0` (e.g., day 0 of differentiation) and target cells `x1` (e.g., day 4), but no correspondence between individual cells. Standard supervised methods require paired measurements; flow matching does not.
+
+`ExactOptimalTransportConditionalFlowMatcher` solves an optimal transport problem on each minibatch to find the minimum-cost assignment between source and target cells before computing the flow matching loss. This produces trajectories that:
+
+- Are straighter and more efficient than independent-coupling CFM
+- Better reflect the biological constraint that cells evolve smoothly over time
+- Generalize to multi-timepoint settings via `OTPlanSampler.sample_trajectory`
+
+## Available notebook
+
+<Card title="Single-cell example" icon="dna">
+  `examples/single_cell/single-cell_example.ipynb` — demonstrates loading source and target cell populations, training an OT-CFM model, and visualizing the learned trajectories in gene-expression space.
+</Card>
+
+## Setting up OT-CFM for single-cell data
+
+```python single_cell_setup.py
+import torch
+from torchcfm.conditional_flow_matching import ExactOptimalTransportConditionalFlowMatcher
+from torchcfm.models.models import MLP
+
+# Load cell populations as tensors of shape (n_cells, n_genes)
+# x0: early timepoint (e.g., day 0), x1: late timepoint (e.g., day 4)
+x0 = torch.tensor(early_cells, dtype=torch.float32)
+x1 = torch.tensor(late_cells, dtype=torch.float32)
+
+# OT-CFM finds the minimum-cost coupling between x0 and x1 each batch
+FM = ExactOptimalTransportConditionalFlowMatcher(sigma=0.0)
+
+# MLP operating in gene-expression space (n_genes dimensions)
+n_genes = x0.shape[1]
+model = MLP(dim=n_genes, time_varying=True)
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+
+for step in range(5_000):
+    optimizer.zero_grad()
+
+    # Sample a minibatch from each timepoint
+    idx0 = torch.randint(len(x0), (256,))
+    idx1 = torch.randint(len(x1), (256,))
+    batch_x0, batch_x1 = x0[idx0], x1[idx1]
+
+    # OT plan is computed internally; returns interpolated point and target flow
+    t, xt, ut = FM.sample_location_and_conditional_flow(batch_x0, batch_x1)
+
+    vt = model(torch.cat([xt, t[:, None]], dim=-1))
+    loss = torch.mean((vt - ut) ** 2)
+
+    loss.backward()
+    optimizer.step()
+```
+
+## Multi-timepoint trajectory interpolation
+
+When you have more than two timepoints (e.g., days 0, 2, 4, 6), use `OTPlanSampler` directly to sample trajectories that are consistent across all observed timepoints.
+
+```python multi_timepoint.py
+from torchcfm.optimal_transport import OTPlanSampler
+
+ot_sampler = OTPlanSampler(method="exact")
+
+# Sample a trajectory through multiple timepoints
+# Each element of `timepoints` is a tensor of shape (n_cells, n_genes)
+# for that observation time.
+x0_batch, x1_batch = ot_sampler.sample_plan(timepoints[0], timepoints[1])
+```
+
+## Labeled data with guided coupling
+
+If your cells carry labels (e.g., cell-type annotations), `guided_sample_location_and_conditional_flow` preserves label structure when constructing the OT plan. This prevents biologically implausible couplings such as pairing a stem cell at day 0 with a fully differentiated cell of an unrelated type at day 4.
+
+```python guided_coupling.py
+from torchcfm.conditional_flow_matching import ExactOptimalTransportConditionalFlowMatcher
+
+FM = ExactOptimalTransportConditionalFlowMatcher(sigma=0.0)
+
+# y0 and y1 are integer cell-type label tensors, shape (batch,)
+t, xt, ut, y0, y1 = FM.guided_sample_location_and_conditional_flow(
+    x0=batch_x0,
+    x1=batch_x1,
+    y0=labels_early,
+    y1=labels_late,
+)
+
+# Use y0/y1 to condition the model or compute label-aware losses
+vt = model(torch.cat([xt, t[:, None]], dim=-1))
+loss = torch.mean((vt - ut) ** 2)
+```
+
+<Tip>
+  For high-dimensional gene-expression data, consider reducing to a lower-dimensional PCA or UMAP embedding before training the flow model. The MLP backbone works well up to a few hundred dimensions.
+</Tip>
+
+<Note>
+  The OT plan is computed on each minibatch using the Python Optimal Transport (`pot`) library. For large batch sizes, exact OT can become expensive; consider the Sinkhorn approximation via `SchrodingerBridgeConditionalFlowMatcher` with a small `sigma` if runtime is a concern.
+</Note>

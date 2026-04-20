@@ -1,0 +1,129 @@
+---
+title: "Flow matching: simulation-free CNF training"
+description: "Conditional Flow Matching trains continuous normalizing flows without ODE simulation by regressing a neural network against conditional vector fields."
+---
+
+Conditional Flow Matching (CFM) is a simulation-free training objective for continuous normalizing flows (CNFs). Instead of integrating an ODE at every training step — which is the bottleneck in classical CNF training — CFM trains a neural network to regress against analytically known conditional vector fields. This makes CFM dramatically faster than likelihood-based CNF training while achieving comparable or better sample quality.
+
+## The core idea
+
+Classical CNFs define a vector field $u_\theta(x, t)$ and train by maximizing log-likelihood through ODE simulation. CFM sidesteps simulation entirely by constructing a probability path between a source distribution $p_0$ (e.g. a standard Gaussian) and a target data distribution $p_1$, then regressing a neural network against the conditional vector field that generates that path.
+
+<Note>
+The key insight: you don't need to simulate the full ODE to compute a useful training signal. Conditioning on both endpoints $(x_0, x_1)$ makes the conditional vector field analytically tractable.
+</Note>
+
+## Probability path and conditional vector field
+
+Given a source sample $x_0 \sim p_0$ and a target sample $x_1 \sim p_1$, CFM defines an interpolated point at time $t \in [0, 1]$ by sampling from the Gaussian probability path:
+
+$$
+p_t(x \mid x_0, x_1) = \mathcal{N}\bigl(x \mid \mu_t,\, \sigma^2\bigr)
+$$
+
+where the mean is the linear interpolation:
+
+$$
+\mu_t = t \cdot x_1 + (1-t) \cdot x_0
+$$
+
+and $\sigma$ is a small constant (often $0$ or $0.001$). The `compute_mu_t` method in `ConditionalFlowMatcher` implements this directly:
+
+```python
+def compute_mu_t(self, x0, x1, t):
+    # t * x1 + (1 - t) * x0
+    t = pad_t_like_x(t, x0)
+    return t * x1 + (1 - t) * x0
+```
+
+The corresponding conditional vector field — the target that the model learns to predict — is simply:
+
+$$
+u_t(x \mid x_1, x_0) = x_1 - x_0
+$$
+
+This is a constant direction pointing from the source to the target, implemented in `compute_conditional_flow`.
+
+<Tip>
+Because the conditional vector field $x_1 - x_0$ is constant in time, the optimal trajectory is a straight line from $x_0$ to $x_1$. Straighter trajectories require fewer NFE (neural function evaluations) at inference time.
+</Tip>
+
+## Training objective
+
+The CFM training loss is a simple mean squared error between the model output and the conditional vector field:
+
+$$
+\mathcal{L}_{\text{CFM}}(\theta) = \mathbb{E}_{t,\, x_0,\, x_1}\Bigl[\bigl\|v_\theta(x_t, t) - u_t(x_1 \mid x_0)\bigr\|^2\Bigr]
+$$
+
+where $x_t \sim p_t(\cdot \mid x_0, x_1)$ is a sample along the probability path.
+
+## Training loop
+
+The `sample_location_and_conditional_flow` method handles sampling $t$, $x_t$, and $u_t$ in a single call:
+
+```python
+import torch
+from torchcfm.conditional_flow_matching import ConditionalFlowMatcher
+
+# Initialize with sigma=0 for deterministic straight-line flows
+FM = ConditionalFlowMatcher(sigma=0.0)
+
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-4)
+
+for x0, x1 in dataloader:
+    optimizer.zero_grad()
+
+    # Sample time t ~ Uniform[0,1], interpolated point xt, and target field ut
+    t, xt, ut = FM.sample_location_and_conditional_flow(x0, x1)
+
+    # Model input: concatenate xt with time t
+    model_input = torch.cat([xt, t[:, None]], dim=-1)
+    predicted = model(model_input)
+
+    # Regress against the conditional vector field
+    loss = torch.mean((predicted - ut) ** 2)
+    loss.backward()
+    optimizer.step()
+```
+
+<Note>
+`sample_location_and_conditional_flow` draws $t$ uniformly from $[0, 1]$ if not provided, samples noise $\varepsilon \sim \mathcal{N}(0, I)$, computes $x_t = \mu_t + \sigma \cdot \varepsilon$, and returns the conditional vector field $u_t = x_1 - x_0$.
+</Note>
+
+## Key methods
+
+The `ConditionalFlowMatcher` base class exposes four core methods used across all variants:
+
+<AccordionGroup>
+  <Accordion title="sample_location_and_conditional_flow(x0, x1, t=None, return_noise=False)">
+    The primary training method. Samples a random time $t$, draws $x_t$ from the probability path, and returns the conditional vector field $u_t$. Pass `return_noise=True` to also retrieve the noise $\varepsilon$ used to construct $x_t$.
+
+    Returns `(t, xt, ut)` — or `(t, xt, ut, eps)` with `return_noise=True`.
+  </Accordion>
+  <Accordion title="compute_mu_t(x0, x1, t)">
+    Computes the mean of the probability path: $\mu_t = t \cdot x_1 + (1-t) \cdot x_0$. Overridden by `TargetConditionalFlowMatcher` and `VariancePreservingConditionalFlowMatcher` to use different interpolation schedules.
+  </Accordion>
+  <Accordion title="compute_sigma_t(t)">
+    Returns the standard deviation of the probability path at time $t$. For the base `ConditionalFlowMatcher`, this is the constant `self.sigma`. Overridden by `SchrodingerBridgeConditionalFlowMatcher` to return $\sigma \sqrt{t(1-t)}$.
+  </Accordion>
+  <Accordion title="compute_conditional_flow(x0, x1, t, xt)">
+    Computes the target vector field $u_t(x_1 \mid x_0) = x_1 - x_0$. Overridden by subclasses to implement their specific vector fields.
+  </Accordion>
+</AccordionGroup>
+
+## Flow matcher variants
+
+TorchCFM provides five flow matching classes, all inheriting from `ConditionalFlowMatcher`:
+
+| Class | Coupling $q(z)$ | Description |
+|---|---|---|
+| `ConditionalFlowMatcher` | $q(x_0)\,q(x_1)$ | Independent coupling; the baseline CFM method from Tong et al. 2023 |
+| `ExactOptimalTransportConditionalFlowMatcher` | $\pi(x_0, x_1)$ | OT coupling via exact EMD; produces straighter flows and faster convergence |
+| `TargetConditionalFlowMatcher` | $q(x_1)$ | Flow from standard Gaussian using target-conditional optimal paths (Lipman et al. 2023) |
+| `SchrodingerBridgeConditionalFlowMatcher` | $\pi_\varepsilon(x_0, x_1)$ | Entropic OT coupling; stochastic flows approximating Schrödinger bridges |
+| `VariancePreservingConditionalFlowMatcher` | $q(x_0)\,q(x_1)$ | Trigonometric interpolants with preserved variance (Albergo et al. 2023) |
+
+<Tip>
+Start with `ConditionalFlowMatcher` to understand the basics. Switch to `ExactOptimalTransportConditionalFlowMatcher` when you want straighter trajectories with fewer inference steps — often a drop-in replacement that trains just as fast but generates better samples.
+</Tip>

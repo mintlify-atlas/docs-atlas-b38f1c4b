@@ -1,0 +1,144 @@
+---
+title: "MLP and GradModel: neural network architectures"
+description: "TorchCFM provides MLP and GradModel neural network architectures for 2D toy experiments, with configurable hidden layer width and time-varying inputs."
+---
+
+`torchcfm.models.models` provides two lightweight `torch.nn.Module` classes intended for 2D toy experiments. `MLP` is a four-layer fully connected network with SELU activations that can optionally accept time as an extra input dimension. `GradModel` wraps any callable module and computes its gradient with respect to the spatial inputs, which is the approach used in action-matching methods.
+
+## MLP
+
+A simple multilayer perceptron with four linear layers and SELU activations.
+
+### Constructor
+
+```python
+from torchcfm.models.models import MLP
+
+MLP(
+    dim: int,
+    out_dim: int | None = None,
+    w: int = 64,
+    time_varying: bool = False,
+)
+```
+
+<ParamField path="dim" type="integer" required>
+  Dimensionality of the input. When `time_varying=True`, the network internally adds one extra input unit for the time scalar, so you still pass `dim`-dimensional data to `forward`.
+</ParamField>
+
+<ParamField path="out_dim" type="integer" default="dim">
+  Dimensionality of the output. Defaults to `dim` when not specified.
+</ParamField>
+
+<ParamField path="w" type="integer" default="64">
+  Width (number of units) of each hidden layer. All three hidden layers share the same width.
+</ParamField>
+
+<ParamField path="time_varying" type="boolean" default="false">
+  When `True`, the first linear layer accepts `dim + 1` inputs. The caller is responsible for concatenating the time scalar to the input before calling `forward`. Use with `torch_wrapper` from `torchcfm.utils` to handle the concatenation automatically.
+</ParamField>
+
+### Architecture
+
+The network is a `torch.nn.Sequential` with the following structure:
+
+```
+Linear(dim [+1], w) → SELU → Linear(w, w) → SELU → Linear(w, w) → SELU → Linear(w, out_dim)
+```
+
+### forward
+
+```python
+MLP.forward(x: Tensor) -> Tensor
+```
+
+Passes `x` through `self.net` and returns the result. Shape: `(bs, out_dim)`.
+
+---
+
+## GradModel
+
+Wraps a callable `action` module and returns the gradient of `sum(action(x))` with respect to the spatial inputs (all dimensions except the last, which is assumed to be time).
+
+### Constructor
+
+```python
+from torchcfm.models.models import GradModel
+
+GradModel(action: torch.nn.Module)
+```
+
+<ParamField path="action" type="torch.nn.Module" required>
+  Any callable module whose output can be summed to produce a scalar. `GradModel` will differentiate through this module during the forward pass.
+</ParamField>
+
+### forward
+
+```python
+GradModel.forward(x: Tensor) -> Tensor
+```
+
+Enables gradient tracking on `x`, computes `torch.autograd.grad(sum(action(x)), x)`, and returns `grad[:, :-1]` — the gradient with respect to all dimensions except the last (the time dimension is stripped from the output).
+
+<Warning>
+  `GradModel.forward` always creates a computation graph (`create_graph=True`), which increases memory usage. Do not use it during inference without `torch.no_grad()` wrapping the outer loop.
+</Warning>
+
+## Examples
+
+### Time-varying MLP with torch_wrapper
+
+```python
+import torch
+from torchcfm.models.models import MLP
+from torchcfm.utils import torch_wrapper
+
+# 2D input, time-varying
+model = MLP(dim=2, time_varying=True)
+wrapped = torch_wrapper(model)  # handles time concatenation for torchdyn
+
+x = torch.randn(256, 2)
+t = torch.tensor(0.5)
+out = wrapped(t, x)
+print(out.shape)  # (256, 2)
+```
+
+### Training a flow with MLP
+
+```python
+import torch
+from torchcfm.models.models import MLP
+from torchcfm.conditional_flow_matching import ConditionalFlowMatcher
+from torchcfm.utils import sample_8gaussians
+
+model = MLP(dim=2, time_varying=True)
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+FM = ConditionalFlowMatcher(sigma=0.1)
+
+for step in range(5000):
+    optimizer.zero_grad()
+    x0 = torch.randn(256, 2)
+    x1 = sample_8gaussians(256)
+    t, xt, ut = FM.sample_location_and_conditional_flow(x0, x1)
+    # Concatenate time before forward pass
+    xt_t = torch.cat([xt, t[:, None]], dim=1)
+    loss = torch.mean((model(xt_t) - ut) ** 2)
+    loss.backward()
+    optimizer.step()
+```
+
+### GradModel for action matching
+
+```python
+import torch
+from torchcfm.models.models import MLP, GradModel
+
+# The action module maps (x, t) → scalar-valued output
+action_net = MLP(dim=2, out_dim=1, w=128, time_varying=True)
+grad_model = GradModel(action=action_net)
+
+# Input includes spatial dims + time as last column
+x = torch.randn(64, 3)  # 2 spatial dims + 1 time dim
+grad_out = grad_model(x)
+print(grad_out.shape)  # (64, 2) — gradient w.r.t. spatial dims only
+```

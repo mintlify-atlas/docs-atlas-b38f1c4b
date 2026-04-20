@@ -1,0 +1,137 @@
+---
+title: "Image generation with flow matching (MNIST, CIFAR-10)"
+description: "Train unconditional and class-conditional image generation models using TorchCFM with U-Net architectures on MNIST and CIFAR-10 datasets."
+---
+
+TorchCFM scales from toy 2D datasets to full image generation by swapping the small MLP backbone for a U-Net architecture. The `examples/images/` directory contains notebooks for unconditional and class-conditional generation on MNIST, plus a training script that achieves an **FID of 3.5** on CIFAR-10 using OT-CFM.
+
+## Available examples
+
+<CardGroup cols={2}>
+  <Card title="MNIST unconditional" icon="image" href="https://colab.research.google.com/github/atong01/conditional-flow-matching/blob/master/examples/images/mnist_example.ipynb">
+    Trains a U-Net flow model on MNIST. Covers both deterministic (ODE) and stochastic (SDE) generation in a single notebook.
+  </Card>
+  <Card title="MNIST class-conditional" icon="layer-group">
+    Demonstrates class-conditioned generation on MNIST by passing digit labels through the U-Net. Uses `guided_sample_location_and_conditional_flow` for label-aware OT coupling.
+  </Card>
+  <Card title="CIFAR-10 single-GPU" icon="microchip">
+    `train_cifar10.py` — reproduces the OT-CFM CIFAR-10 result. Trains in ~400 k steps on a single RTX 2080.
+  </Card>
+  <Card title="CIFAR-10 multi-GPU" icon="server">
+    `train_cifar10_ddp.py` — DistributedDataParallel variant via `torchrun` for multi-GPU setups.
+  </Card>
+</CardGroup>
+
+## Architecture
+
+Image experiments use the U-Net models in `torchcfm/models/unet/` rather than the 2D `MLP`. The U-Net accepts a time embedding so the model is aware of position along the flow trajectory, and it conditions on class labels for conditional generation.
+
+For the 2D toy examples the model receives time by concatenating `t` as an extra input feature. For images, time is injected via sinusoidal embeddings in the U-Net, which is the standard approach for diffusion and flow models on image data.
+
+## CIFAR-10 results
+
+The OT-CFM method achieves an **FID of 3.5** on CIFAR-10, reported in [Tong et al. 2023](https://arxiv.org/abs/2302.00482). Pre-trained weights are available for download:
+
+| Model | Weights |
+|---|---|
+| OT-CFM | [otcfm_cifar10_weights_step_400000.pt](https://github.com/atong01/conditional-flow-matching/releases/download/1.0.4/otcfm_cifar10_weights_step_400000.pt) |
+| I-CFM | [cfm_cifar10_weights_step_400000.pt](https://github.com/atong01/conditional-flow-matching/releases/download/1.0.4/cfm_cifar10_weights_step_400000.pt) |
+| FM | [fm_cifar10_weights_step_400000.pt](https://github.com/atong01/conditional-flow-matching/releases/download/1.0.4/fm_cifar10_weights_step_400000.pt) |
+
+## Training on CIFAR-10
+
+<Steps>
+  <Step title="Install TorchCFM and requirements">
+    ```bash
+    git clone https://github.com/atong01/conditional-flow-matching.git
+    cd conditional-flow-matching
+    pip install -r requirements.txt
+    pip install -e .
+    ```
+  </Step>
+  <Step title="Train the OT-CFM model">
+    Single GPU (RTX 2080 or equivalent):
+
+    ```bash
+    python3 examples/images/cifar10/train_cifar10.py \
+      --model "otcfm" \
+      --lr 2e-4 \
+      --ema_decay 0.9999 \
+      --batch_size 128 \
+      --total_steps 400001 \
+      --save_step 20000
+    ```
+
+    Replace `"otcfm"` with `"icfm"` or `"fm"` to train the other variants.
+  </Step>
+  <Step title="Multi-GPU training with torchrun">
+    ```bash
+    torchrun --standalone --nnodes=1 --nproc_per_node=NUM_GPUS \
+      examples/images/cifar10/train_cifar10_ddp.py \
+      --model "otcfm" \
+      --lr 2e-4 \
+      --ema_decay 0.9999 \
+      --batch_size 128 \
+      --total_steps 400001 \
+      --save_step 20000 \
+      --parallel True
+    ```
+  </Step>
+  <Step title="Compute FID">
+    ```bash
+    python3 examples/images/cifar10/compute_fid.py \
+      --model "otcfm" \
+      --step 400000 \
+      --integration_method dopri5
+    ```
+  </Step>
+</Steps>
+
+## Deterministic vs. stochastic generation
+
+The MNIST notebook demonstrates both generation modes. The key difference is whether the ODE solver or an SDE integrator is used at inference time.
+
+<Tabs>
+  <Tab title="Deterministic (ODE)">
+    ```python mnist_deterministic.py
+    from torchdyn.core import NeuralODE
+    from torchcfm.utils import torch_wrapper
+
+    # Wrap the trained U-Net for torchdyn
+    node = NeuralODE(
+        torch_wrapper(model),
+        solver="dopri5",
+        sensitivity="adjoint",
+    )
+
+    with torch.no_grad():
+        # Integrate from Gaussian noise (t=0) to data (t=1)
+        traj = node.trajectory(
+            torch.randn(64, 1, 28, 28),
+            t_span=torch.linspace(0, 1, 100),
+        )
+
+    generated_images = traj[-1]  # shape: (64, 1, 28, 28)
+    ```
+  </Tab>
+  <Tab title="Stochastic (SDE)">
+    ```python mnist_stochastic.py
+    # Use SchrodingerBridgeConditionalFlowMatcher during training
+    # to learn a stochastic vector field, then integrate with
+    # an SDE solver at inference time.
+    from torchcfm.conditional_flow_matching import SchrodingerBridgeConditionalFlowMatcher
+
+    FM = SchrodingerBridgeConditionalFlowMatcher(sigma=0.1)
+
+    # Training loop is identical to the deterministic case;
+    # the stochasticity comes from the sigma > 0 probability path.
+    t, xt, ut = FM.sample_location_and_conditional_flow(x0, x1)
+    vt = model(xt, t)
+    loss = torch.mean((vt - ut) ** 2)
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  Straight trajectories produced by OT-CFM allow the ODE solver to reach high quality images with far fewer neural function evaluations than methods that learn curved paths.
+</Note>

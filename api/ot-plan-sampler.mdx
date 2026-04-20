@@ -1,0 +1,252 @@
+---
+title: "OTPlanSampler: minibatch OT plan sampling"
+description: "OTPlanSampler computes optimal transport plans between minibatches using exact EMD, Sinkhorn, unbalanced, or partial OT solvers from the POT library."
+---
+
+`OTPlanSampler` computes an optimal transport (OT) plan between two minibatches of samples and draws paired indices from that plan. It wraps the [POT](https://pythonot.github.io/) library and supports four solvers: exact EMD, Sinkhorn, unbalanced Sinkhorn-Knopp, and partial entropic Wasserstein. Use it directly or via `ExactOptimalTransportConditionalFlowMatcher` to obtain matched pairs for flow matching training.
+
+## Constructor
+
+```python
+from torchcfm.optimal_transport import OTPlanSampler
+
+OTPlanSampler(
+    method: str,
+    reg: float = 0.05,
+    reg_m: float = 1.0,
+    normalize_cost: bool = False,
+    num_threads: Union[int, str] = 1,
+    warn: bool = True,
+)
+```
+
+<ParamField path="method" type="string" required>
+  OT solver to use. One of `"exact"` (Earth Mover's Distance via `pot.emd`), `"sinkhorn"` (entropic regularization via `pot.sinkhorn`), `"unbalanced"` (unbalanced Sinkhorn-Knopp via `pot.unbalanced.sinkhorn_knopp_unbalanced`), or `"partial"` (partial entropic Wasserstein via `pot.partial.entropic_partial_wasserstein`).
+</ParamField>
+
+<ParamField path="reg" type="float" default="0.05">
+  Entropic regularization coefficient used by the `"sinkhorn"`, `"unbalanced"`, and `"partial"` solvers. Ignored when `method="exact"`.
+</ParamField>
+
+<ParamField path="reg_m" type="float" default="1.0">
+  Marginal relaxation weight for the `"unbalanced"` solver. Controls how strictly the marginal constraints are enforced.
+</ParamField>
+
+<ParamField path="normalize_cost" type="boolean" default="false">
+  When `True`, divides the squared-Euclidean cost matrix by its maximum value before solving, which can help stabilize Sinkhorn-based solvers. Not recommended for minibatch use in most cases.
+</ParamField>
+
+<ParamField path="num_threads" type="integer | string" default="1">
+  Number of threads for the `"exact"` solver. Pass `"max"` to use all available threads.
+</ParamField>
+
+<ParamField path="warn" type="boolean" default="true">
+  When `True`, raises a `UserWarning` and falls back to a uniform plan if the computed OT plan has negligible mass (numerical failure).
+</ParamField>
+
+## Methods
+
+### get_map
+
+```python
+OTPlanSampler.get_map(x0: Tensor, x1: Tensor) -> np.ndarray
+```
+
+Computes the OT plan between two minibatches with respect to the squared Euclidean cost.
+
+<ParamField path="x0" type="Tensor" required>
+  Source minibatch, shape `(bs, *dim)`. Higher-dimensional tensors are flattened to `(bs, -1)` before computing the cost matrix.
+</ParamField>
+
+<ParamField path="x1" type="Tensor" required>
+  Target minibatch, shape `(bs, *dim)`.
+</ParamField>
+
+Returns a numpy array of shape `(bs, bs)` representing the joint transport plan `π` where entry `π[i, j]` is the mass transported from `x0[i]` to `x1[j]`.
+
+---
+
+### sample_map
+
+```python
+OTPlanSampler.sample_map(
+    pi: np.ndarray,
+    batch_size: int,
+    replace: bool = True,
+) -> tuple[np.ndarray, np.ndarray]
+```
+
+Draws `batch_size` paired index samples `(i, j)` from a precomputed OT plan by treating the flattened plan as a probability distribution.
+
+<ParamField path="pi" type="np.ndarray" required>
+  OT plan array of shape `(bs, bs)` as returned by `get_map`.
+</ParamField>
+
+<ParamField path="batch_size" type="integer" required>
+  Number of index pairs to draw.
+</ParamField>
+
+<ParamField path="replace" type="boolean" default="true">
+  Whether to sample with replacement.
+</ParamField>
+
+Returns a tuple `(i_s, i_j)` of numpy index arrays, each of length `batch_size`.
+
+---
+
+### sample_plan
+
+```python
+OTPlanSampler.sample_plan(
+    x0: Tensor,
+    x1: Tensor,
+    replace: bool = True,
+) -> tuple[Tensor, Tensor]
+```
+
+Computes the OT plan and returns reindexed source and target samples in one call.
+
+<ParamField path="x0" type="Tensor" required>
+  Source minibatch, shape `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="x1" type="Tensor" required>
+  Target minibatch, shape `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="replace" type="boolean" default="true">
+  Whether to sample with replacement from the OT plan.
+</ParamField>
+
+Returns `(x0[i], x1[j])` — tensors of shape `(bs, *dim)` coupled according to the OT plan.
+
+---
+
+### sample_plan_with_scipy
+
+```python
+OTPlanSampler.sample_plan_with_scipy(
+    x0: Tensor,
+    x1: Tensor,
+) -> tuple[Tensor, Tensor]
+```
+
+An order-preserving variant that uses `scipy.optimize.linear_sum_assignment` to solve the assignment problem exactly. All source samples are kept; only the target ordering changes. This reduces variance compared to stochastic sampling and preserves the full batch when `x0` and `x1` have the same size.
+
+<ParamField path="x0" type="Tensor" required>
+  Source minibatch, shape `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="x1" type="Tensor" required>
+  Target minibatch, shape `(bs, *dim)`.
+</ParamField>
+
+Returns `(x0, x1[j])` where `j` is the optimal assignment permutation for `x1`.
+
+---
+
+### sample_plan_with_labels
+
+```python
+OTPlanSampler.sample_plan_with_labels(
+    x0: Tensor,
+    x1: Tensor,
+    y0: Tensor | None = None,
+    y1: Tensor | None = None,
+    replace: bool = True,
+) -> tuple[Tensor, Tensor, Tensor | None, Tensor | None]
+```
+
+Like `sample_plan`, but also reindexes optional label tensors using the same OT-sampled indices.
+
+<ParamField path="x0" type="Tensor" required>
+  Source minibatch, shape `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="x1" type="Tensor" required>
+  Target minibatch, shape `(bs, *dim)`.
+</ParamField>
+
+<ParamField path="y0" type="Tensor">
+  Source label minibatch, shape `(bs,)`. Returns `None` if not provided.
+</ParamField>
+
+<ParamField path="y1" type="Tensor">
+  Target label minibatch, shape `(bs,)`. Returns `None` if not provided.
+</ParamField>
+
+<ParamField path="replace" type="boolean" default="true">
+  Whether to sample with replacement from the OT plan.
+</ParamField>
+
+Returns `(x0[i], x1[j], y0[i], y1[j])`.
+
+---
+
+### sample_trajectory
+
+```python
+OTPlanSampler.sample_trajectory(X: Tensor) -> np.ndarray
+```
+
+Chains sequential OT plans across multiple timepoints to produce coherent particle trajectories.
+
+<ParamField path="X" type="Tensor" required>
+  Tensor of shape `(bs, times, *dim)` containing sample populations at each of `times` timepoints.
+</ParamField>
+
+Returns a numpy array of shape `(bs, times, *dim)` where each particle follows a consistent OT-matched path from the first to the last timepoint.
+
+## Examples
+
+### Using OTPlanSampler directly
+
+```python
+import torch
+from torchcfm.optimal_transport import OTPlanSampler
+
+ot_sampler = OTPlanSampler(method="exact")
+
+x0 = torch.randn(256, 2)
+x1 = torch.randn(256, 2)
+
+# Compute plan and draw matched pairs
+x0_matched, x1_matched = ot_sampler.sample_plan(x0, x1)
+print(x0_matched.shape)  # (256, 2)
+print(x1_matched.shape)  # (256, 2)
+```
+
+### With ExactOptimalTransportConditionalFlowMatcher
+
+```python
+import torch
+from torchcfm.conditional_flow_matching import ExactOptimalTransportConditionalFlowMatcher
+
+FM = ExactOptimalTransportConditionalFlowMatcher(sigma=0.0)
+
+x0 = torch.randn(256, 2)
+x1 = torch.randn(256, 2)
+
+# FM internally uses OTPlanSampler(method="exact") to couple x0 and x1
+t, xt, ut = FM.sample_location_and_conditional_flow(x0, x1)
+```
+
+### Labeled samples and trajectory chaining
+
+```python
+import torch
+from torchcfm.optimal_transport import OTPlanSampler
+
+ot_sampler = OTPlanSampler(method="sinkhorn", reg=0.1)
+
+x0 = torch.randn(128, 4)
+x1 = torch.randn(128, 4)
+y0 = torch.randint(0, 10, (128,))
+y1 = torch.randint(0, 10, (128,))
+
+x0_m, x1_m, y0_m, y1_m = ot_sampler.sample_plan_with_labels(x0, x1, y0, y1)
+
+# Multi-timepoint trajectory (3 snapshots)
+X = torch.randn(64, 3, 2)  # (batch, times, dim)
+trajectories = ot_sampler.sample_trajectory(X)  # numpy (64, 3, 2)
+```
